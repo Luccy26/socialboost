@@ -94,19 +94,34 @@ const PG_DDL = [
      created_at BIGINT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS tickets (
      id SERIAL PRIMARY KEY, user_id INTEGER, name TEXT NOT NULL,
-     email TEXT NOT NULL, subject TEXT NOT NULL, message TEXT NOT NULL,
-     status TEXT NOT NULL DEFAULT 'open', created_at BIGINT NOT NULL)`,
+     email TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'lainnya',
+     subject TEXT NOT NULL, message TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'open', created_at BIGINT NOT NULL,
+     updated_at BIGINT NOT NULL DEFAULT 0)`,
+  // Follow-up messages in a support ticket conversation (the opening
+  // message stays on tickets.message, so old tickets keep working).
+  `CREATE TABLE IF NOT EXISTS ticket_messages (
+     id SERIAL PRIMARY KEY, ticket_id INTEGER NOT NULL,
+     sender_user_id INTEGER,
+     sender_role TEXT NOT NULL DEFAULT 'user',
+     sender_name TEXT NOT NULL DEFAULT '',
+     body TEXT NOT NULL, created_at BIGINT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS ticket_messages_ticket_id_idx
+     ON ticket_messages (ticket_id, id)`,
   `CREATE TABLE IF NOT EXISTS settings (
      id INTEGER PRIMARY KEY, min_withdraw BIGINT NOT NULL DEFAULT 10000,
      public_base_url TEXT NOT NULL DEFAULT '',
      support_email TEXT NOT NULL DEFAULT '',
+     support_telegram_url TEXT NOT NULL DEFAULT 'https://t.me/socialboostind',
+     support_telegram_seeded INTEGER NOT NULL DEFAULT 0,
      topup_instructions TEXT NOT NULL DEFAULT '')`,
   // Note: only id and min_withdraw are named here — on existing
   // deployments, later columns (public_base_url, support_email,
-  // topup_instructions, services_seeded) do not exist yet when this DDL
-  // runs; they are added by the ALTERs in initialize() afterwards and
-  // take their defaults. Naming any of them here crashes startup on an
-  // old database before the server ever listens (Railway healthcheck).
+  // support_telegram_url, topup_instructions, services_seeded) do not
+  // exist yet when this DDL runs; they are added by the ALTERs in
+  // initialize() afterwards and take their defaults. Naming any of them
+  // here crashes startup on an old database before the server ever
+  // listens (Railway healthcheck).
   `INSERT INTO settings (id, min_withdraw)
      VALUES (1, 10000) ON CONFLICT (id) DO NOTHING`,
   `CREATE TABLE IF NOT EXISTS campaign_services (
@@ -124,9 +139,26 @@ const PG_DDL = [
      created_at BIGINT NOT NULL, finished_at BIGINT)`,
   `CREATE TABLE IF NOT EXISTS advertiser_topups (
      id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL,
-     amount BIGINT NOT NULL, method TEXT NOT NULL, proof TEXT NOT NULL,
+     amount BIGINT NOT NULL, method TEXT NOT NULL,
+     account_name TEXT NOT NULL DEFAULT '',
+     account_number TEXT NOT NULL DEFAULT '',
+     bank_name TEXT NOT NULL DEFAULT '',
+     qr_image TEXT NOT NULL DEFAULT '', proof TEXT NOT NULL,
      status TEXT NOT NULL DEFAULT 'pending',
      created_at BIGINT NOT NULL, reviewed_at BIGINT)`,
+  // Admin payment accounts shown automatically at checkout (manual
+  // transfer destination per method; no gateway). Empty until admin
+  // fills them in Panel Admin → Metode Pembayaran. QRIS needs no row:
+  // it defaults to the owner's bundled QRIS image (ULTRAMANSHOP) and
+  // active; qr_image holds an admin replacement image as a data URL.
+  `CREATE TABLE IF NOT EXISTS payment_methods (
+     method TEXT PRIMARY KEY,
+     account_name TEXT NOT NULL DEFAULT '',
+     account_number TEXT NOT NULL DEFAULT '',
+     bank_name TEXT NOT NULL DEFAULT '',
+     qr_image TEXT NOT NULL DEFAULT '',
+     active INTEGER NOT NULL DEFAULT 0,
+     updated_at BIGINT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS advertiser_transactions (
      id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL, type TEXT NOT NULL,
      amount BIGINT NOT NULL, description TEXT NOT NULL,
@@ -152,7 +184,12 @@ const PG_DDL = [
      quantity INTEGER NOT NULL, price_per_1000 BIGINT NOT NULL,
      total_price BIGINT NOT NULL,
      status TEXT NOT NULL DEFAULT 'awaiting_payment',
-     payment_method TEXT, payment_proof TEXT NOT NULL DEFAULT '',
+     payment_method TEXT,
+     payment_account_name TEXT NOT NULL DEFAULT '',
+     payment_account_number TEXT NOT NULL DEFAULT '',
+     payment_bank_name TEXT NOT NULL DEFAULT '',
+     payment_qr_image TEXT NOT NULL DEFAULT '',
+     payment_proof TEXT NOT NULL DEFAULT '',
      payment_submitted_at BIGINT, payment_verified_at BIGINT,
      payment_verified_by INTEGER, admin_note TEXT NOT NULL DEFAULT '',
      refund_amount BIGINT NOT NULL DEFAULT 0, refund_method TEXT,
@@ -252,13 +289,39 @@ async function initialize(): Promise<void> {
   const extraColumns: Array<[string, string]> = [
     ["settings", "public_base_url TEXT NOT NULL DEFAULT ''"],
     ["settings", "support_email TEXT NOT NULL DEFAULT ''"],
+    // Official Telegram support link; defaults to the owner's link
+    // https://t.me/socialboostind so the Chat Telegram button shows out
+    // of the box. Admin can change/clear it in Panel Admin.
+    [
+      "settings",
+      "support_telegram_url TEXT NOT NULL DEFAULT 'https://t.me/socialboostind'",
+    ],
+    ["settings", "support_telegram_seeded INTEGER NOT NULL DEFAULT 0"],
     ["settings", "topup_instructions TEXT NOT NULL DEFAULT ''"],
+    // Support ticket conversations: category + last-activity timestamp on
+    // existing tickets (ticket_messages itself is CREATE TABLE IF NOT
+    // EXISTS above, safe on existing databases).
+    ["tickets", "category TEXT NOT NULL DEFAULT 'lainnya'"],
+    ["tickets", "updated_at BIGINT NOT NULL DEFAULT 0"],
     ["users", "status TEXT NOT NULL DEFAULT 'active'"],
     ["users", "referral_bonus_paid INTEGER NOT NULL DEFAULT 0"],
     ["users", "advertiser_balance BIGINT NOT NULL DEFAULT 0"],
     ["tasks", "campaign_id INTEGER"],
     ["settings", "services_seeded INTEGER NOT NULL DEFAULT 0"],
     ["advertiser_transactions", "order_id INTEGER"],
+    // Payment-account snapshot columns (payment_methods table itself is
+    // CREATE TABLE IF NOT EXISTS above, safe on existing databases).
+    ["orders", "payment_account_name TEXT NOT NULL DEFAULT ''"],
+    ["orders", "payment_account_number TEXT NOT NULL DEFAULT ''"],
+    ["orders", "payment_bank_name TEXT NOT NULL DEFAULT ''"],
+    ["advertiser_topups", "account_name TEXT NOT NULL DEFAULT ''"],
+    ["advertiser_topups", "account_number TEXT NOT NULL DEFAULT ''"],
+    ["advertiser_topups", "bank_name TEXT NOT NULL DEFAULT ''"],
+    // QRIS image columns (payment_methods/orders/advertiser_topups already
+    // exist on live deployments without them; added idempotently here).
+    ["payment_methods", "qr_image TEXT NOT NULL DEFAULT ''"],
+    ["orders", "payment_qr_image TEXT NOT NULL DEFAULT ''"],
+    ["advertiser_topups", "qr_image TEXT NOT NULL DEFAULT ''"],
   ];
   for (const [table, column] of extraColumns) {
     const definition =
@@ -275,6 +338,22 @@ async function initialize(): Promise<void> {
       }
     }
   }
+  // One-time: apply the default official Telegram link to an existing
+  // settings row that never had one filled (empty string from before the
+  // default existed). A link admin already set is preserved, and once
+  // seeded, an admin clearing the link is never refilled on restart.
+  await handle.exec(
+    `UPDATE settings
+        SET support_telegram_url = CASE
+              WHEN support_telegram_url = '' THEN 'https://t.me/socialboostind'
+              ELSE support_telegram_url END,
+            support_telegram_seeded = 1
+      WHERE id = 1 AND support_telegram_seeded = 0`,
+  );
+  // Tickets created before updated_at existed sort by their creation time.
+  await handle.exec(
+    "UPDATE tickets SET updated_at = created_at WHERE updated_at = 0",
+  );
   // Seed the starter task catalog once (idempotent; no-op when tasks exist).
   const seed = (Actions as Record<string, StandaloneAction>).initializeCatalog;
   if (seed) await seed.handler(ctx as never, {} as never);
@@ -381,7 +460,9 @@ async function handleAction(req: Request): Promise<Response> {
     return json({ error: "Terlalu banyak permintaan. Coba lagi sebentar." }, 429);
   }
   const length = Number(req.headers.get("content-length") ?? 0);
-  if (length > 65_536) return json({ error: "Permintaan terlalu besar." }, 413);
+  // 2 MB: admin QRIS image replacement travels as a data URL in the action
+  // payload (server caps it at 1.6M chars); everything else is far smaller.
+  if (length > 2_097_152) return json({ error: "Permintaan terlalu besar." }, 413);
 
   let payload: { action?: unknown; args?: unknown };
   try {

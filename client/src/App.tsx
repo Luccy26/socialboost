@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 ArrowDownToLine,
+ArrowLeft,
 ArrowRight,
 BadgeCheck,
+BookOpen,
 Bell,
 Check,
 ChevronDown,
@@ -27,10 +29,13 @@ Lock,
 LogOut,
 Mail,
 Megaphone,
+MessageCircle,
 Moon,
 Plus,
+QrCode,
 ReceiptText,
 Search,
+Send,
 ShieldCheck,
 Smartphone,
 Sparkles,
@@ -45,6 +50,9 @@ X,
 Zap,
 } from "lucide-react";
 import { api, type ApiResponse } from "./api";
+// The owner's own QRIS (ULTRAMANSHOP) bundled as the default QRIS image;
+// admin can replace it in Panel Admin → Metode Pembayaran.
+import qrisDefaultImage from "./assets/qris-ultramanshop.png";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 
@@ -55,6 +63,7 @@ type Task = State["tasks"][number];
 type Completion = State["completions"][number];
 type Tx = State["transactions"][number];
 type AppUser = NonNullable<State["user"]>;
+type SupportTicket = State["tickets"][number];
 
 type Page =
   | "landing"
@@ -69,6 +78,7 @@ type Page =
   | "profile"
   | "transactions"
   | "campaigns"
+  | "guide"
   | "faq"
   | "support"
   | "terms"
@@ -80,10 +90,15 @@ const PLATFORMS = [
   { id: "tiktok", label: "TikTok", color: "#25F4EE", soft: "rgba(37,244,238,0.14)" },
   { id: "youtube", label: "YouTube", color: "#FF0033", soft: "rgba(255,0,51,0.10)" },
   { id: "telegram", label: "Telegram", color: "#229ED9", soft: "rgba(34,158,217,0.12)" },
-  { id: "website", label: "Situs Web", color: "#8b5cf6", soft: "rgba(139,92,246,0.12)" },
 ] as const;
 
+// SocialBoost is exactly four platforms (Instagram, TikTok, YouTube,
+// Telegram). "website" only survives as a label for legacy campaign tasks
+// created before that was settled; it is never offered as a platform.
 function platformMeta(id: string) {
+  if (id === "website") {
+    return { id: "website", label: "Situs Web", color: "#8b5cf6", soft: "rgba(139,92,246,0.12)" };
+  }
   return PLATFORMS.find((p) => p.id === id) ?? PLATFORMS[0];
 }
 
@@ -266,8 +281,8 @@ function StatusBadge({ status }: { status: string }) {
     processing: { label: "Processing", cls: "bg-violet-500/15 text-violet-600 dark:text-violet-400" },
     active: { label: "Aktif", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },
     suspended: { label: "Dinonaktifkan", cls: "bg-rose-500/15 text-rose-600 dark:text-rose-400" },
-    open: { label: "Menunggu balasan", cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400" },
-    answered: { label: "Sudah dibalas", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },
+    open: { label: "Terbuka", cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400" },
+    answered: { label: "Dijawab", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },
     closed: { label: "Ditutup", cls: "bg-zinc-500/15 text-zinc-500" },
     cancelled: { label: "Dibatalkan", cls: "bg-rose-500/15 text-rose-600 dark:text-rose-400" },
   };
@@ -453,11 +468,11 @@ function faqs(minWithdraw: number, referralBonus: number) {
   },
   {
     q: "Saya lupa kata sandi, bagaimana cara reset?",
-    a: "Belum ada reset kata sandi otomatis lewat email. Buka halaman Support, pilih subjek \u201cPermintaan reset kata sandi\u201d, dan tulis email akunmu. Admin akan memverifikasi kepemilikan akun lalu membantu reset kata sandi secara manual.",
+    a: "Belum ada reset kata sandi otomatis lewat email. Buka halaman Dukungan, buat tiket kategori Akun & kata sandi dengan judul \u201cPermintaan reset kata sandi\u201d, dan tulis email akunmu. Admin akan memverifikasi kepemilikan akun lalu membantu reset kata sandi secara manual.",
   },
   {
     q: "Bagaimana cara menjadi pengiklan dan memesan layanan?",
-    a: "Masuk ke akunmu, beralih ke sisi Pengiklan, lalu tekan Pesan Layanan: pilih platform (Instagram, TikTok, YouTube, atau Telegram), pilih jenis layanan, masukkan link target, dan tentukan jumlahnya. Harga dihitung otomatis. Checkout bisa dibayar transfer manual (DANA, OVO, GoPay, atau bank) lalu kirim bukti pembayaran, atau dari saldo pengiklan yang sudah terverifikasi. Pesanan diproses admin setelah pembayaran terverifikasi.",
+    a: "Masuk ke akunmu, beralih ke sisi Pengiklan, lalu tekan Pesan Layanan: pilih platform (Instagram, TikTok, YouTube, atau Telegram), pilih jenis layanan, masukkan link target, dan tentukan jumlahnya. Harga dihitung otomatis. Checkout bisa dibayar manual (DANA, GoPay, OVO, bank, atau QRIS) — nama pemilik, nomor tujuan atau gambar QRIS, dan total harga tampil otomatis sesuai metode yang dipilih, lalu kirim bukti pembayaran — atau dari saldo pengiklan yang sudah terverifikasi. Pesanan diproses admin setelah pembayaran terverifikasi.",
   },
   {
     q: "Apa saja status pesanan pengiklan?",
@@ -487,8 +502,9 @@ function SiteFooter({ ctx }: { ctx: Ctx }) {
           aria-label="Navigasi footer"
         >
           <button type="button" onClick={() => ctx.go("tasks")} className={linkCls}>Tugas</button>
-          <button type="button" onClick={() => ctx.go("faq")} className={linkCls}>FAQ</button>
-          <button type="button" onClick={() => ctx.go("support")} className={linkCls}>Support</button>
+          <button type="button" onClick={() => ctx.go("support")} className={linkCls}>Dukungan</button>
+          <button type="button" onClick={() => ctx.go("guide")} className={linkCls}>Panduan</button>
+          <button type="button" onClick={() => ctx.go("faq")} className={linkCls}>Tanya Jawab (FAQ)</button>
           <button type="button" onClick={() => ctx.go("terms")} className={linkCls}>Syarat &amp; Ketentuan</button>
           <button type="button" onClick={() => ctx.go("privacy")} className={linkCls}>Kebijakan Privasi</button>
           {!ctx.user && (
@@ -554,7 +570,7 @@ function LegalPage({ ctx, kind }: { ctx: Ctx; kind: "terms" | "privacy" }) {
           {
             title: "6. Pengiklan dan pesanan layanan",
             body: [
-              "Pengguna dapat beralih ke sisi Pengiklan dan memesan layanan Instagram, TikTok, YouTube, dan Telegram dengan memasukkan link target dan jumlah pembelian. Total harga dihitung otomatis dari harga per 1.000 yang diatur admin. Pembayaran dilakukan manual lewat DANA, OVO, GoPay, atau transfer bank, atau dari saldo pengiklan yang terpisah dari saldo pekerja. Belum ada pembayaran otomatis/payment gateway.",
+              "Pengguna dapat beralih ke sisi Pengiklan dan memesan layanan Instagram, TikTok, YouTube, dan Telegram dengan memasukkan link target dan jumlah pembelian. Total harga dihitung otomatis dari harga per 1.000 yang diatur admin. Pembayaran dilakukan manual lewat DANA, OVO, GoPay, transfer bank, atau QRIS, atau dari saldo pengiklan yang terpisah dari saldo pekerja. Belum ada pembayaran otomatis/payment gateway.",
               "Pesanan berstatus Menunggu Pembayaran, lalu Menunggu Verifikasi setelah bukti pembayaran dikirim. Pesanan baru diproses setelah admin memverifikasi pembayaran (Pembayaran Berhasil), kemudian Sedang Diproses, dan berakhir Selesai, Gagal, atau Refund. Saldo dan status pembayaran tidak berubah tanpa verifikasi yang valid. Isi saldo pengiklan juga manual dan bertambah hanya setelah admin menyetujui bukti transfer.",
               "Refund dilakukan manual oleh admin untuk pembayaran yang sudah terverifikasi, ke saldo pengiklan atau transfer manual. Link target harus milik/diizinkan oleh pengiklan serta tidak melanggar kebijakan platform tujuan.",
             ],
@@ -571,13 +587,13 @@ function LegalPage({ ctx, kind }: { ctx: Ctx; kind: "terms" | "privacy" }) {
             title: "1. Data yang kami kumpulkan",
             body: [
               "Data akun: nama, email, dan kata sandi yang disimpan dalam bentuk hash (bukan teks asli). Data aktivitas: tugas yang dikerjakan, bukti pengerjaan (misalnya username), saldo, transaksi, referral, dan notifikasi.",
-              "Data penarikan: metode, nama pemilik, dan nomor e-wallet/bank tujuan yang kamu isi saat mengajukan penarikan. Data pengiklan: pesanan layanan, link target, saldo pengiklan, dan bukti pembayaran/transfer yang kamu kirim. Data Support: nama, email, subjek, dan isi pesan yang kamu kirim.",
+              "Data penarikan: metode, nama pemilik, dan nomor e-wallet/bank tujuan yang kamu isi saat mengajukan penarikan. Data pengiklan: pesanan layanan, link target, saldo pengiklan, dan bukti pembayaran/transfer yang kamu kirim. Data Dukungan: nama, email, kategori, judul tiket, dan isi percakapan tiket yang kamu kirim.",
             ],
           },
           {
             title: "2. Penggunaan data",
             body: [
-              "Data digunakan untuk menjalankan akun, memverifikasi bukti tugas, mengkreditkan reward, memproses penarikan, membayar bonus referral, menjawab pesan Support, dan mencegah penyalahgunaan.",
+              "Data digunakan untuk menjalankan akun, memverifikasi bukti tugas, mengkreditkan reward, memproses penarikan, membayar bonus referral, menjawab tiket Dukungan, dan mencegah penyalahgunaan.",
               "Kami tidak menjual data pribadi pengguna kepada pihak lain.",
             ],
           },
@@ -596,7 +612,7 @@ function LegalPage({ ctx, kind }: { ctx: Ctx; kind: "terms" | "privacy" }) {
           {
             title: "5. Hak pengguna",
             body: [
-              "Kamu dapat meminta perbaikan data akun atau penghapusan akun melalui halaman Support. Permintaan diproses manual oleh admin setelah verifikasi kepemilikan akun; riwayat transaksi yang diperlukan untuk catatan pembayaran dapat tetap disimpan seperlunya.",
+              "Kamu dapat meminta perbaikan data akun atau penghapusan akun melalui halaman Dukungan. Permintaan diproses manual oleh admin setelah verifikasi kepemilikan akun; riwayat transaksi yang diperlukan untuk catatan pembayaran dapat tetap disimpan seperlunya.",
             ],
           },
         ];
@@ -628,7 +644,7 @@ function LegalPage({ ctx, kind }: { ctx: Ctx; kind: "terms" | "privacy" }) {
           <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
             Pertanyaan tentang {kind === "terms" ? "ketentuan ini" : "privasi"} dapat dikirim lewat{" "}
             <button type="button" onClick={() => ctx.go("support")} className="font-bold text-[var(--accent)] hover:underline">
-              halaman Support
+              halaman Dukungan
             </button>
             {supportEmail ? (
               <>
@@ -651,7 +667,7 @@ function LegalPage({ ctx, kind }: { ctx: Ctx; kind: "terms" | "privacy" }) {
           {kind === "terms" ? "Baca Kebijakan Privasi" : "Baca Syarat & Ketentuan"}
         </button>
         <button type="button" onClick={() => ctx.go("support")} className="btn-primary">
-          <LifeBuoy size={17} /> Hubungi Support
+          <LifeBuoy size={17} /> Hubungi Dukungan
         </button>
       </div>
     </div>
@@ -670,7 +686,7 @@ function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; o
           <nav className="hidden items-center gap-6 text-sm font-semibold text-[var(--dim)] md:flex" aria-label="Navigasi utama">
             <button type="button" onClick={() => ctx.go("tasks")} className="hover:text-[var(--accent)]">Tugas</button>
             <button type="button" onClick={() => ctx.go("faq")} className="hover:text-[var(--accent)]">FAQ</button>
-            <button type="button" onClick={() => ctx.go("support")} className="hover:text-[var(--accent)]">Support</button>
+            <button type="button" onClick={() => ctx.go("support")} className="hover:text-[var(--accent)]">Dukungan</button>
           </nav>
           <div className="flex items-center gap-2">
             <ThemeToggle theme={theme} onToggle={onToggleTheme} />
@@ -694,7 +710,7 @@ function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; o
               Kerjakan tugas sosial media, <span className="grad-text">kumpulkan reward-nya.</span>
             </h1>
             <p className="mt-4 max-w-lg text-base leading-relaxed text-[var(--dim)] sm:text-lg">
-              Follow, like, subscribe, join grup, dan kunjungi situs dari platform favoritmu. Setiap tugas
+              Follow, like, subscribe, dan join grup dari platform favoritmu. Setiap tugas
               selesai yang terverifikasi menambah saldo yang bisa kamu tarik ke e-wallet atau bank.
             </p>
             <div className="mt-7 flex flex-wrap gap-3">
@@ -741,12 +757,12 @@ function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; o
                       <PlatformIcon platform={task.platform} size={20} />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-bold">{task.title}</p>
+                      <p className="line-clamp-2 text-sm font-bold leading-snug [overflow-wrap:anywhere]">{task.title}</p>
                       <p className="text-xs text-[var(--dim)]">
                         {meta.label} · ±{task.estMinutes} menit
                       </p>
                     </div>
-                    <span className="font-display text-sm font-extrabold text-[var(--accent)]">{fmtRp(task.reward)}</span>
+                    <span className="shrink-0 font-display text-sm font-extrabold text-[var(--accent)]">{fmtRp(task.reward)}</span>
                   </div>
                 );
               })}
@@ -765,7 +781,7 @@ function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; o
         <section className="grid grid-cols-2 gap-3 pb-14 lg:grid-cols-4">
           {[
             { icon: <ListTodo size={20} />, value: `${tasks.length} tugas`, label: "Aktif saat ini" },
-            { icon: <Sparkles size={20} />, value: "5 platform", label: "IG · TikTok · YT · Telegram · Situs" },
+            { icon: <Sparkles size={20} />, value: "4 platform", label: "IG · TikTok · YT · Telegram" },
             { icon: <Coins size={20} />, value: minReward > 0 ? `Mulai ${fmtRp(minReward)}` : "Reward tunai", label: "Per tugas selesai" },
             { icon: <Wallet size={20} />, value: `Mulai ${fmtRp(ctx.state.settings.minWithdraw)}`, label: "Minimal penarikan" },
           ].map((s) => (
@@ -793,7 +809,7 @@ function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; o
                 step: "2",
                 icon: <Target size={22} />,
                 title: "Kerjakan tugas",
-                body: "Pilih tugas Instagram, TikTok, YouTube, Telegram, atau kunjungan situs, kerjakan sesuai instruksi, lalu kirim bukti username kamu.",
+                body: "Pilih tugas Instagram, TikTok, YouTube, atau Telegram, kerjakan sesuai instruksi, lalu kirim bukti username kamu.",
               },
               {
                 step: "3",
@@ -825,7 +841,7 @@ function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; o
               </button>
             }
           />
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             {PLATFORMS.map((p) => {
               const list = tasks.filter((t) => t.platform === p.id);
               const max = list.length ? Math.max(...list.map((t) => t.reward)) : 0;
@@ -986,7 +1002,7 @@ function AuthPage({
           <nav className="hidden items-center gap-6 text-sm font-semibold text-[var(--dim)] md:flex" aria-label="Navigasi utama">
             <button type="button" onClick={() => ctx.go("tasks")} className="hover:text-[var(--accent)]">Tugas</button>
             <button type="button" onClick={() => ctx.go("faq")} className="hover:text-[var(--accent)]">FAQ</button>
-            <button type="button" onClick={() => ctx.go("support")} className="hover:text-[var(--accent)]">Support</button>
+            <button type="button" onClick={() => ctx.go("support")} className="hover:text-[var(--accent)]">Dukungan</button>
           </nav>
           <div className="flex items-center gap-2">
             <ThemeToggle theme={theme} onToggle={onToggleTheme} />
@@ -1962,8 +1978,10 @@ function ProfilePage({ ctx, onLogout }: { ctx: Ctx; onLogout: () => void }) {
     { page: "withdraw", label: "Withdraw", icon: <ArrowDownToLine size={18} /> },
     { page: "referral", label: "Referral", icon: <Users size={18} /> },
     { page: "transactions", label: "Riwayat Transaksi", icon: <ReceiptText size={18} /> },
-    { page: "faq", label: "FAQ", icon: <CircleQuestionMark size={18} /> },
-    { page: "support", label: "Support", icon: <LifeBuoy size={18} /> },
+    { page: "support", label: "Dukungan", icon: <LifeBuoy size={18} /> },
+    { page: "guide", label: "Panduan", icon: <BookOpen size={18} /> },
+    { page: "faq", label: "Tanya Jawab (FAQ)", icon: <CircleQuestionMark size={18} /> },
+    { page: "terms", label: "Aturan", icon: <ShieldCheck size={18} /> },
   ];
   if (user.role === "admin") {
     menu.unshift({ page: "admin", label: "Panel Admin", icon: <ShieldCheck size={18} /> });
@@ -2139,6 +2157,65 @@ function TransactionsPage({ ctx }: { ctx: Ctx }) {
   );
 }
 
+function GuidePage({ ctx }: { ctx: Ctx }) {
+  const steps = [
+    {
+      title: "1. Buat akun dan masuk",
+      body: "Daftar dengan nama, email, dan kata sandi. Bila punya kode referral teman, masukkan saat mendaftar agar bonus referral tercatat.",
+    },
+    {
+      title: "2. Pilih dan kerjakan tugas",
+      body: "Buka Daftar Tugas, pilih tugas Instagram, TikTok, YouTube, atau Telegram, lalu ikuti instruksi dan tautan tujuannya dengan akun aslimu.",
+    },
+    {
+      title: "3. Kirim bukti pengerjaan",
+      body: "Kirim bukti yang diminta, misalnya username akunmu. Status tugas menjadi Pending sampai admin memeriksa bukti tersebut.",
+    },
+    {
+      title: "4. Terima reward dan tarik saldo",
+      body: `Bila bukti disetujui, reward masuk ke Wallet. Penarikan dapat diajukan mulai ${fmtRp(ctx.state.settings.minWithdraw)} ke DANA, OVO, GoPay, atau bank dan diproses manual oleh admin.`,
+    },
+  ];
+  return (
+    <div className="fade-up mx-auto max-w-4xl">
+      <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Panduan</h1>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Cara memakai SocialBoost sebagai pekerja maupun pengiklan.
+      </p>
+
+      <section className="mt-7 grid gap-4 sm:grid-cols-2" aria-label="Panduan pekerja">
+        {steps.map((step) => (
+          <article key={step.title} className="card p-6">
+            <h2 className="font-display text-lg font-extrabold">{step.title}</h2>
+            <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">{step.body}</p>
+          </article>
+        ))}
+      </section>
+
+      <section className="card mt-6 p-6 sm:p-7">
+        <h2 className="font-display text-xl font-extrabold">Panduan pengiklan</h2>
+        <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
+          Beralih ke sisi Pengiklan, pilih platform dan layanan, masukkan link target serta
+          jumlahnya, lalu checkout. Harga dihitung otomatis. Pembayaran manual lewat DANA,
+          GoPay, OVO, bank, atau QRIS harus diverifikasi admin sebelum pesanan diproses;
+          status pesanan dapat dilihat di halaman Kampanye.
+        </p>
+        <div className="mt-5 flex flex-wrap gap-3">
+          <button type="button" onClick={() => ctx.go(ctx.user ? "tasks" : "register")} className="btn-primary">
+            <ListTodo size={17} /> {ctx.user ? "Lihat Daftar Tugas" : "Daftar Gratis"}
+          </button>
+          <button type="button" onClick={() => ctx.go(ctx.user ? "campaigns" : "faq")} className="btn-ghost">
+            <Megaphone size={17} /> {ctx.user ? "Pesan Layanan" : "Tanya Jawab (FAQ)"}
+          </button>
+          <button type="button" onClick={() => ctx.go("support")} className="btn-ghost">
+            <LifeBuoy size={17} /> Dukungan
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function FaqPage({ ctx }: { ctx: Ctx }) {
   const [open, setOpen] = useState(0);
   return (
@@ -2169,17 +2246,233 @@ function FaqPage({ ctx }: { ctx: Ctx }) {
       </div>
       <div className="card mt-6 flex flex-wrap items-center justify-between gap-3 p-6">
         <p className="font-semibold">Masih ada pertanyaan lain?</p>
-        <button type="button" onClick={() => ctx.go("support")} className="btn-primary">
-          <LifeBuoy size={17} /> Hubungi Support
-        </button>
+        <div className="flex flex-wrap gap-3">
+          <TelegramSupportButton url={ctx.state.settings.supportTelegramUrl} />
+          <button type="button" onClick={() => ctx.go("support")} className="btn-primary">
+            <LifeBuoy size={17} /> Hubungi Dukungan
+          </button>
+        </div>
       </div>
     </div>
+  );
+}
+
+const TICKET_CATEGORIES = [
+  { id: "akun", label: "Akun & kata sandi" },
+  { id: "tugas", label: "Tugas & bukti" },
+  { id: "saldo", label: "Saldo & penarikan" },
+  { id: "pengiklan", label: "Pengiklan & pesanan" },
+  { id: "pembayaran", label: "Pembayaran" },
+  { id: "lainnya", label: "Lainnya" },
+] as const;
+
+type TicketCategory = (typeof TICKET_CATEGORIES)[number]["id"];
+
+function ticketCategoryLabel(category: string): string {
+  return TICKET_CATEGORIES.find((c) => c.id === category)?.label ?? "Lainnya";
+}
+
+// Official Telegram support button. Rendered only when admin has filled in
+// the Telegram link/username in Panel Admin (default empty = hidden).
+function TelegramSupportButton({ url }: { url: string }) {
+  if (!url) return null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      className="inline-flex items-center justify-center gap-2 rounded-[14px] bg-[#229ED9] px-5 py-3 font-bold text-white shadow-lg shadow-[#229ED9]/25 transition hover:-translate-y-0.5"
+    >
+      <Send size={17} /> Chat Telegram
+    </a>
+  );
+}
+
+function SupportHelpLinks({ ctx }: { ctx: Ctx }) {
+  const links: Array<{ page: Page; label: string; body: string; icon: ReactNode }> = [
+    {
+      page: "guide",
+      label: "Panduan",
+      body: "Cara mengerjakan tugas, menerima reward, dan memesan layanan.",
+      icon: <BookOpen size={20} />,
+    },
+    {
+      page: "faq",
+      label: "Tanya Jawab (FAQ)",
+      body: "Jawaban cepat untuk pertanyaan yang paling sering ditanyakan.",
+      icon: <CircleQuestionMark size={20} />,
+    },
+    {
+      page: "terms",
+      label: "Aturan",
+      body: "Syarat & Ketentuan penggunaan SocialBoost.",
+      icon: <ShieldCheck size={20} />,
+    },
+  ];
+  return (
+    <nav className="mt-6 grid gap-3 sm:grid-cols-3" aria-label="Menu bantuan">
+      {links.map((link) => (
+        <button
+          key={link.page}
+          type="button"
+          onClick={() => ctx.go(link.page)}
+          className="card p-5 text-left transition hover:-translate-y-0.5 hover:border-[var(--accent)]"
+        >
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--soft)] text-[var(--accent)]">
+            {link.icon}
+          </span>
+          <span className="mt-3 block font-display font-extrabold">{link.label}</span>
+          <span className="mt-1 block text-sm leading-relaxed text-[var(--dim)]">{link.body}</span>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+function TicketConversation({
+  ctx,
+  ticket,
+  adminView = false,
+  embedded = false,
+  onBack,
+}: {
+  ctx: Ctx;
+  ticket: SupportTicket;
+  adminView?: boolean;
+  embedded?: boolean;
+  onBack?: () => void;
+}) {
+  const [reply, setReply] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submitReply(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (reply.trim().length < 2) return setError("Balasan minimal 2 karakter.");
+    setBusy(true);
+    const result = await ctx.run(() =>
+      api.replyTicket({ token: ctx.token, ticketId: ticket.id, body: reply.trim() }),
+    );
+    setBusy(false);
+    if (result.success) {
+      setReply("");
+    } else {
+      setError(result.message);
+    }
+  }
+
+  return (
+    <section
+      className={embedded ? "" : "card p-5 sm:p-7"}
+      aria-label={`Percakapan tiket ${ticket.subject}`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="mb-3 inline-flex items-center gap-1.5 text-sm font-bold text-[var(--accent)] hover:underline"
+            >
+              <ArrowLeft size={16} /> Kembali ke daftar tiket
+            </button>
+          )}
+          <h2 className="font-display text-xl font-extrabold leading-snug">{ticket.subject}</h2>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {ticketCategoryLabel(ticket.category)}
+            {adminView ? ` · ${ticket.name} (${ticket.email})` : ""} · Dibuat{" "}
+            {fmtDateTime(ticket.createdAt)}
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <StatusBadge status={ticket.status} />
+          {adminView && ticket.status !== "closed" && (
+            <button
+              type="button"
+              className="btn-ghost !px-3.5 !py-2 text-sm"
+              onClick={() => ctx.run(() => api.adminCloseTicket({ token: ctx.token, ticketId: ticket.id }))}
+            >
+              Tutup Tiket
+            </button>
+          )}
+          {adminView && ticket.status === "closed" && (
+            <button
+              type="button"
+              className="btn-ghost !px-3.5 !py-2 text-sm"
+              onClick={() => ctx.run(() => api.adminReopenTicket({ token: ctx.token, ticketId: ticket.id }))}
+            >
+              Buka Kembali
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-6 flex flex-col gap-4">
+        {ticket.messages.map((message) => {
+          const mine = adminView ? message.senderRole === "admin" : message.senderRole === "user";
+          return (
+            <div key={`${message.id}-${message.createdAt}`} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
+              <div
+                className={`max-w-[88%] rounded-3xl px-4 py-3 sm:max-w-[75%] ${
+                  mine
+                    ? "grad rounded-br-md text-white"
+                    : "rounded-bl-md bg-[var(--soft)] text-[var(--text)]"
+                }`}
+              >
+                <p className={`text-xs font-extrabold ${mine ? "text-white/85" : "text-[var(--accent)]"}`}>
+                  {message.senderRole === "admin" ? "Dukungan SocialBoost" : message.senderName}
+                </p>
+                <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{message.body}</p>
+                <p className={`mt-1.5 text-[11px] ${mine ? "text-white/75" : "text-[var(--dim)]"}`}>
+                  {fmtDateTime(message.createdAt)}
+                </p>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {ticket.status === "closed" ? (
+        <p className="mt-6 rounded-2xl bg-zinc-500/10 px-4 py-3.5 text-sm font-semibold text-[var(--dim)]">
+          Tiket ini sudah ditutup. Buat tiket baru bila masih perlu bantuan.
+        </p>
+      ) : (
+        <form onSubmit={submitReply} className="mt-6">
+          <label htmlFor={`ticket-reply-${ticket.id}`} className="mb-1.5 block text-sm font-bold">
+            Balasan
+          </label>
+          <textarea
+            id={`ticket-reply-${ticket.id}`}
+            aria-label="Balasan"
+            className="input min-h-[110px] resize-y"
+            value={reply}
+            onChange={(e) => setReply(e.target.value)}
+            placeholder={
+              adminView ? "Tulis balasan untuk pengguna…" : "Tulis balasan untuk dukungan…"
+            }
+            {...FIELDS.replyTicket.body}
+          />
+          {error && (
+            <p role="alert" className="mt-3 rounded-xl bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-600 dark:text-rose-400">
+              {error}
+            </p>
+          )}
+          <button type="submit" disabled={busy} className="btn-primary mt-3 !px-6 !py-3">
+            <Send size={16} /> {busy ? "Mengirim…" : "Kirim Balasan"}
+          </button>
+        </form>
+      )}
+    </section>
   );
 }
 
 function SupportPage({ ctx, initialSubject = "" }: { ctx: Ctx; initialSubject?: string }) {
   const [name, setName] = useState(ctx.user?.name ?? "");
   const [email, setEmail] = useState(ctx.user?.email ?? "");
+  const [category, setCategory] = useState<TicketCategory>(
+    initialSubject === "Permintaan reset kata sandi" ? "akun" : "lainnya",
+  );
   const [subject, setSubject] = useState(initialSubject);
   const [messageSeed] = useState(initialSubject === "Permintaan reset kata sandi");
   const [message, setMessage] = useState(
@@ -2189,20 +2482,43 @@ function SupportPage({ ctx, initialSubject = "" }: { ctx: Ctx; initialSubject?: 
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [showCreate, setShowCreate] = useState(!ctx.user || Boolean(initialSubject));
+  const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [selectNewestTicket, setSelectNewestTicket] = useState(false);
+
+  const selectedTicket =
+    ctx.state.tickets.find((ticket) => ticket.id === selectedTicketId) ?? null;
+  const visibleTickets = ctx.state.tickets.filter(
+    (ticket) => statusFilter === "all" || ticket.status === statusFilter,
+  );
+
+  useEffect(() => {
+    if (!selectNewestTicket) return;
+    const newest = ctx.state.tickets[0];
+    if (newest) {
+      setSelectedTicketId(newest.id);
+      setShowCreate(false);
+      setSelectNewestTicket(false);
+    }
+  }, [ctx.state.tickets, selectNewestTicket]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError("");
-    if (name.trim().length < 2) return setError("Nama wajib diisi.");
-    if (!/^\S+@\S+\.\S+$/.test(email.trim())) return setError("Format email tidak valid.");
-    if (subject.trim().length < 3) return setError("Subjek wajib diisi.");
+    const senderName = ctx.user?.name ?? name.trim();
+    const senderEmail = ctx.user?.email ?? email.trim();
+    if (senderName.length < 2) return setError("Nama wajib diisi.");
+    if (!/^\S+@\S+\.\S+$/.test(senderEmail)) return setError("Format email tidak valid.");
+    if (subject.trim().length < 3) return setError("Judul tiket wajib diisi.");
     if (message.trim().length < 10) return setError("Pesan minimal 10 karakter.");
     setBusy(true);
     const result = await ctx.run(() =>
       api.createTicket({
         token: ctx.token,
-        name: name.trim(),
-        email: email.trim(),
+        name: senderName,
+        email: senderEmail,
+        category,
         subject: subject.trim(),
         message: message.trim(),
       }),
@@ -2211,114 +2527,267 @@ function SupportPage({ ctx, initialSubject = "" }: { ctx: Ctx; initialSubject?: 
     if (result.success) {
       setSubject("");
       setMessage("");
+      setCategory("lainnya");
+      if (ctx.user) setSelectNewestTicket(true);
     } else {
       setError(result.message);
     }
   }
 
-  return (
-    <div className="fade-up mx-auto max-w-3xl">
-      <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Support</h1>
-      <p className="mt-1 text-sm text-[var(--dim)]">
-        Ada kendala tugas, saldo, atau penarikan? Kirim pesan lewat formulir ini, admin akan membalas lewat email.
-      </p>
-      {ctx.state.settings.supportEmail && (
-        <p className="card mt-5 flex flex-wrap items-center gap-2 p-5 text-sm font-semibold">
-          <Mail size={17} className="text-[var(--accent)]" />
-          Email support:
-          <a
-            href={`mailto:${ctx.state.settings.supportEmail}`}
-            className="font-bold text-[var(--accent)] hover:underline"
+  const createForm = (
+    <form onSubmit={submit} className="card mt-6 p-6 sm:p-7">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-display text-xl font-extrabold">
+          {ctx.user ? "Buat tiket baru" : "Kirim pesan dukungan"}
+        </h2>
+        {ctx.user && (
+          <button
+            type="button"
+            className="btn-ghost !px-3.5 !py-2 text-sm"
+            onClick={() => setShowCreate(false)}
           >
-            {ctx.state.settings.supportEmail}
-          </a>
-        </p>
-      )}
-      <div className="card mt-5 flex flex-wrap items-center justify-between gap-3 p-5">
-        <div className="min-w-0">
-          <p className="font-display font-bold">Lupa kata sandi?</p>
-          <p className="text-sm text-[var(--dim)]">
-            Reset kata sandi dilakukan manual lewat admin. Kirim permintaan dengan email akunmu,
-            admin akan memverifikasi kepemilikan akun sebelum membantu reset.
-          </p>
-        </div>
-        <button
-          type="button"
-          className="btn-ghost shrink-0"
-          onClick={() => {
-            setSubject("Permintaan reset kata sandi");
-            setMessage(
-              "Halo admin, saya lupa kata sandi akun SocialBoost saya. Email akun saya sama dengan email pada formulir ini. Mohon bantu reset kata sandi setelah verifikasi kepemilikan akun.",
-            );
-          }}
-        >
-          Minta Reset Kata Sandi
-        </button>
+            Batal
+          </button>
+        )}
       </div>
-
-      <form onSubmit={submit} className="card mt-7 p-6 sm:p-7">
-        <div className="flex flex-col gap-4">
+      {!ctx.user && (
+        <div className="mt-5 flex flex-col gap-4">
           <div>
             <label htmlFor="support-name" className="mb-1.5 block text-sm font-bold">Nama</label>
-            <input id="support-name" className="input" value={name} onChange={(e) => setName(e.target.value)} {...FIELDS.createTicket.name} />
+            <input id="support-name" aria-label="Nama" className="input" value={name} onChange={(e) => setName(e.target.value)} {...FIELDS.createTicket.name} />
           </div>
           <div>
             <label htmlFor="support-email" className="mb-1.5 block text-sm font-bold">Email</label>
-            <input id="support-email" type="email" className="input" value={email} onChange={(e) => setEmail(e.target.value)} {...FIELDS.createTicket.email} />
+            <input id="support-email" aria-label="Email" type="email" className="input" value={email} onChange={(e) => setEmail(e.target.value)} {...FIELDS.createTicket.email} />
           </div>
         </div>
-        <label htmlFor="support-subject" className="mb-1.5 mt-4 block text-sm font-bold">Subjek</label>
-        <input
-          id="support-subject"
-          className="input"
-          value={subject}
-          onChange={(e) => setSubject(e.target.value)}
-          placeholder="Contoh: Penarikan belum masuk"
-          {...FIELDS.createTicket.subject}
-        />
-        <label htmlFor="support-message" className="mb-1.5 mt-4 block text-sm font-bold">Pesan</label>
-        <textarea
-          id="support-message"
-          className="input min-h-[130px] resize-y"
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          placeholder="Ceritakan kendalamu sedetail mungkin…"
-          {...FIELDS.createTicket.message}
-        />
-        {error && (
-          <p role="alert" className="mt-4 rounded-xl bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-600 dark:text-rose-400">
-            {error}
-          </p>
-        )}
-        <button type="submit" disabled={busy} className="btn-primary mt-5 !px-6 !py-3">
-          {busy ? "Mengirim…" : "Kirim Pesan"}
-        </button>
-      </form>
+      )}
+      <label htmlFor="support-category" className="mb-1.5 mt-4 block text-sm font-bold">Kategori</label>
+      <select
+        id="support-category"
+        aria-label="Kategori"
+        className="input"
+        value={category}
+        onChange={(e) => setCategory(e.target.value as TicketCategory)}
+        {...FIELDS.createTicket.category}
+      >
+        {TICKET_CATEGORIES.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.label}
+          </option>
+        ))}
+      </select>
+      <label htmlFor="support-subject" className="mb-1.5 mt-4 block text-sm font-bold">Judul tiket</label>
+      <input
+        id="support-subject"
+        aria-label="Judul tiket"
+        className="input"
+        value={subject}
+        onChange={(e) => setSubject(e.target.value)}
+        placeholder="Contoh: Penarikan belum masuk"
+        {...FIELDS.createTicket.subject}
+      />
+      <label htmlFor="support-message" className="mb-1.5 mt-4 block text-sm font-bold">Pesan</label>
+      <textarea
+        id="support-message"
+        aria-label="Pesan"
+        className="input min-h-[130px] resize-y"
+        value={message}
+        onChange={(e) => setMessage(e.target.value)}
+        placeholder="Ceritakan kendalamu sedetail mungkin…"
+        {...FIELDS.createTicket.message}
+      />
+      {error && (
+        <p role="alert" className="mt-4 rounded-xl bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-600 dark:text-rose-400">
+          {error}
+        </p>
+      )}
+      <button type="submit" disabled={busy} className="btn-primary mt-5 !px-6 !py-3">
+        {busy ? "Mengirim…" : ctx.user ? "Buat Tiket" : "Kirim Pesan"}
+      </button>
+    </form>
+  );
 
-      {ctx.user && ctx.state.tickets.length > 0 && (
-        <section className="card mt-6 p-6">
-          <SectionTitle title="Pesan saya" />
-          <ul className="flex flex-col gap-3">
-            {ctx.state.tickets.map((t) => (
-              <li key={t.id} className="rounded-2xl border border-[var(--border)] p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-display font-bold">{t.subject}</p>
-                  <StatusBadge status={t.status} />
-                </div>
-                <p className="mt-1 text-sm text-[var(--dim)]">{t.message}</p>
-                <p className="mt-1 text-xs text-[var(--dim)]">{fmtDateTime(t.createdAt)}</p>
-              </li>
-            ))}
-          </ul>
+  return (
+    <div className="fade-up mx-auto max-w-5xl">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Dukungan</h1>
+          <p className="mt-1 max-w-2xl text-sm text-[var(--dim)]">
+            {ctx.user
+              ? "Percakapan Anda dengan dukungan. Buat tiket, lihat statusnya, dan balas langsung di percakapan tiket."
+              : "Ada kendala tugas, saldo, atau penarikan? Kirim pesan lewat formulir ini, atau masuk untuk membuat tiket dan bercakap langsung dengan dukungan."}
+          </p>
+        </div>
+        {ctx.user && !showCreate && !selectedTicket && (
+          <button
+            type="button"
+            className="btn-primary shrink-0 !px-5 !py-3"
+            onClick={() => setShowCreate(true)}
+          >
+            <Plus size={17} /> Buat tiket
+          </button>
+        )}
+      </div>
+
+      <SupportHelpLinks ctx={ctx} />
+
+      {(ctx.state.settings.supportEmail || ctx.state.settings.supportTelegramUrl) && (
+        <section className="card mt-6 flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6" aria-label="Kontak dukungan resmi">
+          <div className="min-w-0">
+            <h2 className="font-display text-lg font-extrabold">Kontak dukungan resmi</h2>
+            {ctx.state.settings.supportEmail && (
+              <p className="mt-1 flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--dim)]">
+                <Mail size={16} className="text-[var(--accent)]" />
+                Email support:
+                <a
+                  href={`mailto:${ctx.state.settings.supportEmail}`}
+                  className="font-bold text-[var(--accent)] hover:underline"
+                >
+                  {ctx.state.settings.supportEmail}
+                </a>
+              </p>
+            )}
+            {ctx.state.settings.supportTelegramUrl && (
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Laporkan kendala atau buat dukungan langsung lewat Telegram resmi SocialBoost.
+              </p>
+            )}
+          </div>
+          <TelegramSupportButton url={ctx.state.settings.supportTelegramUrl} />
         </section>
       )}
 
-      <div className="card mt-6 flex flex-wrap items-center justify-between gap-3 p-6">
-        <p className="font-semibold">Mungkin jawabanmu sudah ada di FAQ.</p>
-        <button type="button" onClick={() => ctx.go("faq")} className="btn-ghost">
-          <CircleQuestionMark size={17} /> Buka FAQ
-        </button>
-      </div>
+      {!ctx.user && (
+        <div className="card mt-6 flex flex-wrap items-center justify-between gap-3 p-5">
+          <div className="min-w-0">
+            <p className="font-display font-bold">Lupa kata sandi?</p>
+            <p className="text-sm text-[var(--dim)]">
+              Reset kata sandi dilakukan manual lewat admin. Kirim permintaan dengan email akunmu,
+              admin akan memverifikasi kepemilikan akun sebelum membantu reset.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn-ghost shrink-0"
+            onClick={() => {
+              setCategory("akun");
+              setSubject("Permintaan reset kata sandi");
+              setMessage(
+                "Halo admin, saya lupa kata sandi akun SocialBoost saya. Email akun saya sama dengan email pada formulir ini. Mohon bantu reset kata sandi setelah verifikasi kepemilikan akun.",
+              );
+              setShowCreate(true);
+            }}
+          >
+            Minta Reset Kata Sandi
+          </button>
+        </div>
+      )}
+
+      {ctx.user && selectedTicket && !showCreate ? (
+        <div className="mt-6">
+          <TicketConversation
+            key={selectedTicket.id}
+            ctx={ctx}
+            ticket={selectedTicket}
+            onBack={() => setSelectedTicketId(null)}
+          />
+        </div>
+      ) : (
+        <>
+          {showCreate && createForm}
+          {ctx.user && (
+            <section className="card mt-6 p-5 sm:p-6" aria-label="Daftar tiket dukungan saya">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="font-display text-xl font-extrabold">
+                  Percakapan <span className="text-[var(--dim)]">{ctx.state.tickets.length}</span>
+                </h2>
+                {!showCreate && (
+                  <button
+                    type="button"
+                    className="btn-primary !px-4 !py-2 text-sm"
+                    onClick={() => setShowCreate(true)}
+                  >
+                    <Plus size={16} /> Buat tiket
+                  </button>
+                )}
+              </div>
+              <div className="mt-4 flex flex-wrap gap-2" aria-label="Filter status tiket">
+                {[
+                  { id: "all", label: "Semua" },
+                  { id: "open", label: "Terbuka" },
+                  { id: "answered", label: "Dijawab" },
+                  { id: "closed", label: "Ditutup" },
+                ].map((filter) => (
+                  <button
+                    key={filter.id}
+                    type="button"
+                    aria-pressed={statusFilter === filter.id}
+                    onClick={() => setStatusFilter(filter.id)}
+                    className={`chip ${statusFilter === filter.id ? "chip-active" : ""}`}
+                  >
+                    {filter.label}
+                  </button>
+                ))}
+              </div>
+              {visibleTickets.length ? (
+                <ul className="mt-5 flex flex-col gap-3">
+                  {visibleTickets.map((ticket) => {
+                    const lastMessage = ticket.messages[ticket.messages.length - 1];
+                    return (
+                      <li key={ticket.id}>
+                        <button
+                          type="button"
+                          aria-label={`Buka tiket ${ticket.subject}`}
+                          onClick={() => {
+                            setSelectedTicketId(ticket.id);
+                            setShowCreate(false);
+                          }}
+                          className="flex w-full items-start gap-3 rounded-2xl border border-[var(--border)] p-4 text-left transition hover:border-[var(--accent)] hover:bg-[var(--soft)]"
+                        >
+                          <span className="grad flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-white">
+                            <MessageCircle size={20} />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-display font-bold">{ticket.subject}</span>
+                            <span className="mt-0.5 line-clamp-2 block text-sm text-[var(--dim)]">
+                              {lastMessage?.senderRole === "admin" ? "Dukungan: " : ""}
+                              {lastMessage?.body ?? ticket.message}
+                            </span>
+                            <span className="mt-1 block text-xs text-[var(--dim)]">
+                              {ticketCategoryLabel(ticket.category)} · {fmtDateTime(ticket.updatedAt)}
+                            </span>
+                          </span>
+                          <StatusBadge status={ticket.status} />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <div className="mt-5">
+                  <EmptyState
+                    icon={<MessageCircle size={24} />}
+                    title={ctx.state.tickets.length ? "Tidak ada tiket pada status ini" : "Belum ada tiket dukungan"}
+                    body={
+                      ctx.state.tickets.length
+                        ? "Pilih filter status lain untuk melihat tiketmu."
+                        : "Buat tiket pertama bila ada kendala tugas, saldo, penarikan, atau pesanan."
+                    }
+                    action={
+                      !showCreate ? (
+                        <button type="button" onClick={() => setShowCreate(true)} className="btn-primary mt-3">
+                          <Plus size={16} /> Buat tiket
+                        </button>
+                      ) : undefined
+                    }
+                  />
+                </div>
+              )}
+            </section>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -2375,7 +2844,207 @@ function paymentMethodLabel(method: string | null): string {
   if (!method) return "-";
   if (method === "balance") return "Saldo pengiklan";
   if (method === "bank") return "Transfer bank";
+  if (method === "gopay") return "GoPay";
+  if (method === "qris") return "QRIS";
   return method.toUpperCase();
+}
+
+type PaymentMethodInfo = State["paymentMethods"][number];
+type TransferMethod = "dana" | "gopay" | "ovo" | "bank" | "qris";
+
+const TRANSFER_METHODS: Array<{ id: TransferMethod; label: string; numberLabel: string }> = [
+  { id: "dana", label: "DANA", numberLabel: "Nomor DANA" },
+  { id: "gopay", label: "GoPay", numberLabel: "Nomor GoPay" },
+  { id: "ovo", label: "OVO", numberLabel: "Nomor OVO" },
+  { id: "bank", label: "Transfer bank", numberLabel: "Nomor rekening" },
+  { id: "qris", label: "QRIS", numberLabel: "QRIS" },
+];
+
+function usablePaymentMethods(state: State): PaymentMethodInfo[] {
+  return state.paymentMethods.filter(
+    (m) =>
+      m.active &&
+      m.accountName.trim() &&
+      // QRIS is paid by scanning the QR image, so it has no account number.
+      (m.method === "qris" ||
+        (m.accountNumber.trim() && (m.method !== "bank" || m.bankName.trim()))),
+  );
+}
+
+// An order awaiting payment only accepts proof when the buyer can actually
+// see where to pay: either the destination snapshotted at checkout is
+// complete, or the order's method is currently configured (active with
+// owner name + number, or the bundled QRIS image). Unconfigured
+// DANA/GoPay/OVO/Bank methods are hidden by usablePaymentMethods above and
+// must never accept proof just because a warning is shown.
+function orderHasPaymentDestination(order: Order, methods: PaymentMethodInfo[]): boolean {
+  const snapshotComplete =
+    order.paymentAccountName.trim().length > 0 &&
+    (order.paymentMethod === "qris"
+      ? Boolean(order.paymentQrImage)
+      : order.paymentAccountNumber.trim().length > 0 &&
+        (order.paymentMethod !== "bank" || order.paymentBankName.trim().length > 0));
+  if (snapshotComplete) return true;
+  const method =
+    order.paymentMethod && order.paymentMethod !== "balance" ? order.paymentMethod : null;
+  return method
+    ? methods.some((m) => m.method === method)
+    : methods.length > 0;
+}
+
+// qrImage "default" (or empty) = bundled QRIS image; a data URL = the
+// replacement image admin uploaded.
+function qrisImageSrc(qrImage: string): string {
+  return qrImage.startsWith("data:image/") ? qrImage : qrisDefaultImage;
+}
+
+// Reads an admin-uploaded QRIS image and shrinks it (max 1200px, then
+// smaller/lossier only if still too big) so it fits the server size cap
+// while staying sharp enough to scan.
+async function qrImageFileToDataUrl(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  try {
+    let scale = Math.min(1, 1200 / Math.max(bitmap.width, bitmap.height));
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("canvas tidak tersedia");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, width, height);
+      context.drawImage(bitmap, 0, 0, width, height);
+      const png = canvas.toDataURL("image/png");
+      if (png.length <= 1_200_000) return png;
+      const jpeg = canvas.toDataURL("image/jpeg", 0.92);
+      if (jpeg.length <= 1_200_000) return jpeg;
+      scale *= 0.75;
+    }
+    throw new Error("gambar terlalu besar");
+  } finally {
+    bitmap.close();
+  }
+}
+
+// Detail tujuan pembayaran admin yang tampil otomatis sesuai metode yang
+// dipilih pembeli (atau snapshot tersimpan pada pesanan). Pembeli tidak
+// mengetik nomor tujuan; nomor selalu dari pengaturan admin.
+function PaymentDestination({
+  method,
+  accountName,
+  accountNumber,
+  bankName,
+  qrImage = "",
+  amount,
+  amountLabel = "Total yang harus ditransfer",
+}: {
+  method: string;
+  accountName: string;
+  accountNumber: string;
+  bankName: string;
+  qrImage?: string;
+  amount: number;
+  amountLabel?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const label = paymentMethodLabel(method);
+  const numberLabel =
+    TRANSFER_METHODS.find((m) => m.id === method)?.numberLabel ?? "Nomor tujuan";
+  async function copyNumber() {
+    try {
+      await navigator.clipboard.writeText(accountNumber);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  }
+  if (method === "qris") {
+    return (
+      <div
+        className="rounded-2xl border border-[var(--accent)] bg-[var(--soft)] p-4"
+        aria-live="polite"
+      >
+        <p className="font-display text-sm font-extrabold">Bayar pakai QRIS</p>
+        <img
+          src={qrisImageSrc(qrImage)}
+          alt={`Kode QRIS a.n. ${accountName}`}
+          className="mx-auto mt-3 w-full max-w-[320px] rounded-2xl bg-white"
+        />
+        <dl className="mt-3 flex flex-col gap-2 text-sm">
+          <div className="flex flex-wrap justify-between gap-2">
+            <dt className="text-[var(--dim)]">Nama pemilik QRIS</dt>
+            <dd className="font-bold">{accountName}</dd>
+          </div>
+          <div className="flex flex-wrap justify-between gap-2 border-t border-[var(--border)] pt-2">
+            <dt className="text-[var(--dim)]">
+              {amountLabel === "Total yang harus ditransfer"
+                ? "Total yang harus dibayar"
+                : amountLabel}
+            </dt>
+            <dd className="font-display text-base font-extrabold text-[var(--accent)]">
+              {fmtRp(amount)}
+            </dd>
+          </div>
+        </dl>
+        <p className="mt-2 text-xs text-[var(--dim)]">
+          Scan kode QRIS di atas pakai aplikasi pembayaran berlogo QRIS, bayar sesuai total di
+          atas, pastikan nama pemilik yang muncul sama dengan nama di atas, lalu kirim bukti
+          pembayaran.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div
+      className="rounded-2xl border border-[var(--accent)] bg-[var(--soft)] p-4"
+      aria-live="polite"
+    >
+      <p className="font-display text-sm font-extrabold">
+        Transfer ke {label}
+        {method === "bank" && bankName ? ` · ${bankName}` : ""}
+      </p>
+      <dl className="mt-3 flex flex-col gap-2 text-sm">
+        {method === "bank" && bankName && (
+          <div className="flex flex-wrap justify-between gap-2">
+            <dt className="text-[var(--dim)]">Nama bank</dt>
+            <dd className="font-bold">{bankName}</dd>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <dt className="text-[var(--dim)]">{numberLabel}</dt>
+          <dd className="flex items-center gap-2">
+            <strong className="font-display text-base tracking-wide">{accountNumber}</strong>
+            <button
+              type="button"
+              onClick={copyNumber}
+              aria-label={`Salin ${numberLabel.toLowerCase()} ${label}`}
+              className="btn-ghost !px-3 !py-1.5 text-xs"
+            >
+              {copied ? <Check size={13} /> : <Copy size={13} />}
+              {copied ? "Tersalin" : "Salin"}
+            </button>
+          </dd>
+        </div>
+        <div className="flex flex-wrap justify-between gap-2">
+          <dt className="text-[var(--dim)]">Nama pemilik akun</dt>
+          <dd className="font-bold">{accountName}</dd>
+        </div>
+        <div className="flex flex-wrap justify-between gap-2 border-t border-[var(--border)] pt-2">
+          <dt className="text-[var(--dim)]">{amountLabel}</dt>
+          <dd className="font-display text-base font-extrabold text-[var(--accent)]">
+            {fmtRp(amount)}
+          </dd>
+        </div>
+      </dl>
+      <p className="mt-2 text-xs text-[var(--dim)]">
+        Pastikan nama pemilik yang muncul di aplikasi pembayaranmu sama dengan nama di atas
+        sebelum transfer.
+      </p>
+    </div>
+  );
 }
 
 type Order = State["orders"][number];
@@ -2411,14 +3080,19 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
   const [serviceId, setServiceId] = useState<number | null>(null);
   const [targetUrl, setTargetUrl] = useState("");
   const [quantity, setQuantity] = useState("100");
-  const [paymentChoice, setPaymentChoice] = useState<"transfer" | "balance">("transfer");
+  const paymentMethods = usablePaymentMethods(ctx.state);
+  // No payment method is preselected. The QRIS image and every transfer
+  // destination detail (owner name, number, bank name) must stay hidden
+  // until the buyer explicitly chooses a payment method; before that,
+  // only the list of payment options is shown.
+  const [paymentChoice, setPaymentChoice] = useState<TransferMethod | "balance" | null>(null);
   const [busy, setBusy] = useState(false);
   const [topupAmount, setTopupAmount] = useState("");
-  const [topupMethod, setTopupMethod] = useState<"dana" | "ovo" | "gopay" | "bank">("dana");
+  const [topupMethod, setTopupMethod] = useState<TransferMethod | null>(null);
   const [topupProof, setTopupProof] = useState("");
   const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
   const [proofDrafts, setProofDrafts] = useState<
-    Record<number, { method: "dana" | "ovo" | "gopay" | "bank"; proof: string }>
+    Record<number, { method: TransferMethod | null; proof: string }>
   >({});
 
   const platformServices = services.filter((s) => s.platform === platform);
@@ -2440,9 +3114,21 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
         "error",
       );
     }
+    if (!paymentChoice) {
+      return ctx.toast("Pilih metode pembayaran dulu.", "error");
+    }
     if (paymentChoice === "balance" && totalPrice > user.advertiserBalance) {
       return ctx.toast(
-        "Saldo pengiklan tidak cukup. Pilih transfer manual atau isi saldo dulu.",
+        "Saldo pengiklan tidak cukup. Pilih metode transfer atau isi saldo dulu.",
+        "error",
+      );
+    }
+    if (
+      paymentChoice !== "balance" &&
+      !paymentMethods.some((m) => m.method === paymentChoice)
+    ) {
+      return ctx.toast(
+        "Metode pembayaran itu belum aktif. Pilih metode pembayaran lain.",
         "error",
       );
     }
@@ -2459,12 +3145,30 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
     setBusy(false);
     if (result.success) {
       setTargetUrl("");
+      setPaymentChoice(null);
       setShowCreate(false);
     }
   }
 
   async function submitProof(order: Order) {
-    const draft = proofDrafts[order.id] ?? { method: "dana" as const, proof: "" };
+    const fixedMethod =
+      order.paymentMethod && order.paymentMethod !== "balance"
+        ? (order.paymentMethod as TransferMethod)
+        : null;
+    const draft = proofDrafts[order.id] ?? {
+      method: fixedMethod,
+      proof: "",
+    };
+    const method = fixedMethod ?? draft.method;
+    if (!method) {
+      return ctx.toast("Pilih metode pembayaran dulu.", "error");
+    }
+    if (!orderHasPaymentDestination(order, paymentMethods)) {
+      return ctx.toast(
+        "Tujuan pembayaran pesanan ini belum diatur admin, jadi bukti pembayaran belum bisa dikirim. Hubungi admin lewat halaman Dukungan.",
+        "error",
+      );
+    }
     if (draft.proof.trim().length < 5) {
       return ctx.toast(
         "Bukti pembayaran wajib diisi (tautan bukti atau nomor referensi).",
@@ -2476,13 +3180,13 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
       api.submitOrderPayment({
         token: ctx.token,
         orderId: order.id,
-        method: draft.method,
+        method,
         proof: draft.proof.trim(),
       }),
     );
     setBusy(false);
     if (result.success) {
-      setProofDrafts((d) => ({ ...d, [order.id]: { method: draft.method, proof: "" } }));
+      setProofDrafts((d) => ({ ...d, [order.id]: { method, proof: "" } }));
     }
   }
 
@@ -2490,6 +3194,15 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
     e.preventDefault();
     const amount = Number(topupAmount.replace(/[^0-9]/g, "")) || 0;
     if (amount < 10000) return ctx.toast("Isi saldo minimal Rp10.000.", "error");
+    if (!topupMethod) {
+      return ctx.toast("Pilih metode pembayaran dulu.", "error");
+    }
+    if (!paymentMethods.some((m) => m.method === topupMethod)) {
+      return ctx.toast(
+        "Metode pembayaran itu belum aktif. Pilih metode pembayaran lain.",
+        "error",
+      );
+    }
     if (topupProof.trim().length < 5) {
       return ctx.toast("Bukti transfer wajib diisi (tautan bukti atau nomor referensi).", "error");
     }
@@ -2506,6 +3219,7 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
     if (result.success) {
       setTopupAmount("");
       setTopupProof("");
+      setTopupMethod(null);
       setShowTopup(false);
     }
   }
@@ -2536,6 +3250,7 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
           <button
             type="button"
             onClick={() => {
+              if (!showCreate) setPaymentChoice(null);
               setShowCreate((v) => !v);
               setShowTopup(false);
             }}
@@ -2547,6 +3262,7 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
           <button
             type="button"
             onClick={() => {
+              if (!showTopup) setTopupMethod(null);
               setShowTopup((v) => !v);
               setShowCreate(false);
             }}
@@ -2564,7 +3280,7 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
           <fieldset>
             <legend className="mb-2 text-sm font-bold">1. Pilih platform</legend>
             <div className="flex flex-wrap gap-2">
-              {PLATFORMS.filter((p) => p.id !== "website").map((p) => (
+              {PLATFORMS.map((p) => (
                 <button
                   key={p.id}
                   type="button"
@@ -2715,30 +3431,34 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
               <fieldset className="mt-5">
                 <legend className="mb-2 text-sm font-bold">5. Metode pembayaran</legend>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <label
-                    className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition ${
-                      paymentChoice === "transfer"
-                        ? "border-[var(--accent)] bg-[var(--soft)]"
-                        : "border-[var(--border)] hover:border-[var(--accent)]"
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="order-payment"
-                      value="transfer"
-                      checked={paymentChoice === "transfer"}
-                      onChange={() => setPaymentChoice("transfer")}
-                      className="mt-1 h-4 w-4 shrink-0 accent-[#f72585]"
-                      aria-label="Bayar transfer manual"
-                    />
-                    <span>
-                      <span className="block text-sm font-bold">Transfer manual</span>
-                      <span className="mt-0.5 block text-xs leading-relaxed text-[var(--dim)]">
-                        DANA, OVO, GoPay, atau transfer bank. Setelah checkout, transfer lalu
-                        kirim bukti pembayaran; admin memverifikasi sebelum pesanan diproses.
+                  {paymentMethods.map((m) => (
+                    <label
+                      key={m.method}
+                      className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition ${
+                        paymentChoice === m.method
+                          ? "border-[var(--accent)] bg-[var(--soft)]"
+                          : "border-[var(--border)] hover:border-[var(--accent)]"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="order-payment"
+                        value={m.method}
+                        checked={paymentChoice === m.method}
+                        onChange={() => setPaymentChoice(m.method as TransferMethod)}
+                        className="mt-1 h-4 w-4 shrink-0 accent-[#f72585]"
+                        aria-label={`Bayar via ${m.label}`}
+                      />
+                      <span>
+                        <span className="block text-sm font-bold">{m.label}</span>
+                        <span className="mt-0.5 block text-xs leading-relaxed text-[var(--dim)]">
+                          {m.method === "qris"
+                            ? "Gambar QRIS, nama pemilik, dan total pembayaran tampil setelah metode ini dipilih."
+                            : "Detail tujuan transfer tampil setelah metode ini dipilih."}
+                        </span>
                       </span>
-                    </span>
-                  </label>
+                    </label>
+                  ))}
                   <label
                     className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition ${
                       paymentChoice === "balance"
@@ -2768,6 +3488,47 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                     </span>
                   </label>
                 </div>
+                {paymentMethods.length === 0 && (
+                  <p className="mt-3 rounded-xl bg-amber-500/10 px-4 py-3 text-sm font-semibold text-amber-700 dark:text-amber-400">
+                    Admin belum mengaktifkan metode pembayaran (DANA, GoPay, OVO, Bank, atau
+                    QRIS). Untuk saat ini pesanan hanya bisa dibayar dari saldo pengiklan.
+                  </p>
+                )}
+                {!paymentChoice && (
+                  <p className="mt-3 text-sm text-[var(--dim)]">
+                    Pilih salah satu metode pembayaran di atas untuk melihat detail tujuan
+                    pembayarannya.
+                  </p>
+                )}
+                {(() => {
+                  const selected = paymentMethods.find((m) => m.method === paymentChoice);
+                  if (!selected) return null;
+                  return (
+                    <div className="mt-4 flex flex-col gap-3">
+                      <PaymentDestination
+                        method={selected.method}
+                        accountName={selected.accountName}
+                        accountNumber={selected.accountNumber}
+                        bankName={selected.bankName}
+                        qrImage={selected.qrImage}
+                        amount={totalPrice}
+                      />
+                      {instructions && (
+                        <p className="whitespace-pre-line rounded-xl bg-[var(--soft)] px-4 py-3 text-sm leading-relaxed">
+                          {instructions}
+                        </p>
+                      )}
+                      <p className="text-sm text-[var(--dim)]">
+                        Setelah checkout,{" "}
+                        {selected.method === "qris"
+                          ? `scan QRIS di atas dan bayar ${fmtRp(totalPrice)}`
+                          : `transfer ${fmtRp(totalPrice)} ke tujuan di atas`}{" "}
+                        lalu kirim bukti pembayaran pada pesananmu. Admin memverifikasi pembayaran
+                        sebelum pesanan diproses.
+                      </p>
+                    </div>
+                  );
+                })()}
               </fieldset>
 
               {paymentChoice === "balance" && totalPrice > user.advertiserBalance && (
@@ -2775,8 +3536,8 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                   role="alert"
                   className="mt-4 rounded-xl bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-600 dark:text-rose-400"
                 >
-                  Saldo pengiklan tidak cukup untuk total {fmtRp(totalPrice)}. Pilih transfer
-                  manual atau isi saldo dulu.
+                  Saldo pengiklan tidak cukup untuk total {fmtRp(totalPrice)}. Pilih metode
+                  transfer atau isi saldo dulu.
                 </p>
               )}
               <p className="mt-4 text-sm text-[var(--dim)]">
@@ -2786,7 +3547,13 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
               </p>
               <button
                 type="submit"
-                disabled={busy || (paymentChoice === "balance" && totalPrice > user.advertiserBalance)}
+                disabled={
+                  busy ||
+                  !paymentChoice ||
+                  (paymentChoice === "balance"
+                    ? totalPrice > user.advertiserBalance
+                    : !paymentMethods.some((m) => m.method === paymentChoice))
+                }
                 className="btn-primary mt-5"
               >
                 <ReceiptText size={17} /> {busy ? "Memproses…" : `Checkout · ${fmtRp(totalPrice)}`}
@@ -2800,12 +3567,15 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
         <form onSubmit={requestTopup} className="card mt-6 p-6">
           <SectionTitle title="Isi saldo pengiklan" />
           <div className="rounded-2xl bg-[var(--soft)] p-4 text-sm leading-relaxed">
-            {instructions ? (
-              <p className="whitespace-pre-line">{instructions}</p>
+            {paymentMethods.length === 0 ? (
+              <p>
+                Admin belum mengaktifkan metode pembayaran (DANA, GoPay, OVO, Bank, atau
+                QRIS), jadi isi saldo belum bisa diajukan. Hubungi admin lewat halaman Dukungan.
+              </p>
             ) : (
               <p>
-                Tujuan transfer belum ditampilkan admin. Hubungi admin lewat halaman Support untuk
-                tujuan transfer sebelum mengajukan isi saldo, lalu kirim bukti transfernya di sini.
+                Pilih metode pembayaran di bawah — nomor tujuan atau gambar QRIS admin tampil
+                otomatis. Bayar sesuai nominal, lalu kirim bukti pembayarannya di sini.
               </p>
             )}
             <p className="mt-2 text-[var(--dim)]">
@@ -2839,15 +3609,48 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                 id="topup-method"
                 aria-label="Metode transfer isi saldo"
                 className="input"
-                value={topupMethod}
-                onChange={(e) => setTopupMethod(e.target.value as typeof topupMethod)}
+                value={topupMethod ?? ""}
+                onChange={(e) =>
+                  setTopupMethod(
+                    e.target.value ? (e.target.value as TransferMethod) : null,
+                  )
+                }
+                disabled={paymentMethods.length === 0}
               >
-                <option value="dana">DANA</option>
-                <option value="ovo">OVO</option>
-                <option value="gopay">GoPay</option>
-                <option value="bank">Transfer bank</option>
+                <option value="">Pilih metode pembayaran</option>
+                {paymentMethods.map((m) => (
+                  <option key={m.method} value={m.method}>
+                    {m.label}
+                  </option>
+                ))}
               </select>
             </div>
+            {(() => {
+              const selected = paymentMethods.find((m) => m.method === topupMethod);
+              if (!selected) return null;
+              return (
+                <div className="flex flex-col gap-3 sm:col-span-2">
+                  <PaymentDestination
+                    method={selected.method}
+                    accountName={selected.accountName}
+                    accountNumber={selected.accountNumber}
+                    bankName={selected.bankName}
+                    qrImage={selected.qrImage}
+                    amount={Number(topupAmount.replace(/[^0-9]/g, "")) || 0}
+                    amountLabel={
+                      selected.method === "qris"
+                        ? "Nominal yang harus dibayar"
+                        : "Nominal yang harus ditransfer"
+                    }
+                  />
+                  {instructions && (
+                    <p className="whitespace-pre-line rounded-xl bg-[var(--soft)] px-4 py-3 text-sm leading-relaxed">
+                      {instructions}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
             <div className="sm:col-span-2">
               <label htmlFor="topup-proof" className="mb-1.5 block text-sm font-bold">
                 Bukti transfer
@@ -2857,13 +3660,18 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                 aria-label="Bukti transfer isi saldo"
                 className="input"
                 value={topupProof}
+                disabled={paymentMethods.length === 0}
                 onChange={(e) => setTopupProof(e.target.value)}
                 placeholder="Tautan bukti transfer atau nomor referensi"
                 {...FIELDS.requestTopup.proof}
               />
             </div>
           </div>
-          <button type="submit" disabled={busy} className="btn-primary mt-5">
+          <button
+            type="submit"
+            disabled={busy || paymentMethods.length === 0 || !topupMethod}
+            className="btn-primary mt-5"
+          >
             <Wallet size={17} /> {busy ? "Mengirim…" : "Ajukan Isi Saldo"}
           </button>
         </form>
@@ -2877,8 +3685,16 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
               <li key={t.id} className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--border)] p-4">
                 <div className="min-w-[200px] flex-1">
                   <p className="font-display font-bold">
-                    {fmtRp(t.amount)} via {t.method.toUpperCase()}
+                    {fmtRp(t.amount)} via {paymentMethodLabel(t.method)}
                   </p>
+                  {(t.accountNumber || t.method === "qris") && (
+                    <p className="text-xs text-[var(--dim)]">
+                      Tujuan:{" "}
+                      {t.method === "qris"
+                        ? `QRIS a.n. ${t.accountName}`
+                        : `${t.method === "bank" && t.bankName ? `${t.bankName} · ` : ""}${t.accountNumber} a.n. ${t.accountName}`}
+                    </p>
+                  )}
                   <p className="break-all text-xs text-[var(--dim)]">
                     {fmtDateTime(t.createdAt)} · bukti: {t.proof}
                   </p>
@@ -2896,7 +3712,37 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
           <div className="grid gap-4 lg:grid-cols-2">
             {ctx.state.orders.map((order) => {
               const meta = platformMeta(order.platform);
-              const draft = proofDrafts[order.id] ?? { method: "dana" as const, proof: "" };
+              const fixedMethod =
+                order.paymentMethod && order.paymentMethod !== "balance"
+                  ? (order.paymentMethod as TransferMethod)
+                  : null;
+              const draft = proofDrafts[order.id] ?? {
+                method: fixedMethod,
+                proof: "",
+              };
+              // Destination detail is shown only for the method the buyer
+              // already chose at checkout (fixedMethod / its snapshot) or
+              // after they pick a method here. Nothing is preselected, so
+              // the QRIS image never appears before a choice is made.
+              const draftDestination = draft.method
+                ? paymentMethods.find((m) => m.method === draft.method)
+                : undefined;
+              const hasSnapshotDestination = Boolean(
+                order.paymentAccountNumber ||
+                  (order.paymentMethod === "qris" && order.paymentQrImage),
+              );
+              const hasPaymentDestination = orderHasPaymentDestination(
+                order,
+                paymentMethods,
+              );
+              const canSubmitProof =
+                hasPaymentDestination &&
+                (fixedMethod
+                  ? true
+                  : Boolean(
+                      draft.method &&
+                        paymentMethods.some((m) => m.method === draft.method),
+                    ));
               return (
                 <article key={order.id} className="card fade-up flex flex-col gap-3 p-5">
                   <div className="flex items-start justify-between gap-3">
@@ -2944,6 +3790,20 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                       </dd>
                     </div>
                   </dl>
+                  {(order.paymentAccountNumber ||
+                    (order.paymentMethod === "qris" && order.paymentQrImage)) &&
+                    order.status !== "awaiting_payment" && (
+                      <p className="rounded-xl bg-[var(--soft)] px-4 py-3 text-sm">
+                        Tujuan pembayaran: {paymentMethodLabel(order.paymentMethod)}
+                        {order.paymentMethod === "bank" && order.paymentBankName
+                          ? ` · ${order.paymentBankName}`
+                          : ""}{" "}
+                        {order.paymentMethod === "qris"
+                          ? `a.n. ${order.paymentAccountName}`
+                          : `· ${order.paymentAccountNumber} a.n. ${order.paymentAccountName}`}{" "}
+                        · {fmtRp(order.totalPrice)}
+                      </p>
+                    )}
                   {order.adminNote && (
                     <p className="rounded-xl bg-[var(--soft)] px-4 py-3 text-sm">
                       <strong>Catatan admin:</strong> {order.adminNote}
@@ -2963,46 +3823,79 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                       <p className="font-display text-sm font-bold">
                         Bayar {fmtRp(order.totalPrice)} lalu kirim bukti pembayaran
                       </p>
-                      <div className="mt-2 rounded-xl bg-[var(--soft)] p-3 text-sm leading-relaxed">
-                        {instructions ? (
-                          <p className="whitespace-pre-line">{instructions}</p>
+                      <div className="mt-3 flex flex-col gap-3">
+                        {hasSnapshotDestination ? (
+                          <PaymentDestination
+                            method={order.paymentMethod ?? ""}
+                            accountName={order.paymentAccountName}
+                            accountNumber={order.paymentAccountNumber}
+                            bankName={order.paymentBankName}
+                            qrImage={order.paymentQrImage}
+                            amount={order.totalPrice}
+                          />
+                        ) : draftDestination ? (
+                          <PaymentDestination
+                            method={draftDestination.method}
+                            accountName={draftDestination.accountName}
+                            accountNumber={draftDestination.accountNumber}
+                            bankName={draftDestination.bankName}
+                            qrImage={draftDestination.qrImage}
+                            amount={order.totalPrice}
+                          />
+                        ) : paymentMethods.length === 0 ? (
+                          <p className="rounded-xl bg-amber-500/10 px-4 py-3 text-sm font-semibold text-amber-700 dark:text-amber-400">
+                            Admin belum mengaktifkan metode pembayaran. Hubungi admin lewat
+                            halaman Dukungan untuk tujuan pembayaran pesanan ini.
+                          </p>
                         ) : (
-                          <p>
-                            Tujuan transfer belum ditampilkan admin. Hubungi admin lewat halaman
-                            Support untuk tujuan transfer, lalu kirim bukti pembayaranmu di sini.
+                          <p className="text-sm text-[var(--dim)]">
+                            Pilih metode pembayaran di bawah untuk melihat detail tujuan
+                            pembayarannya.
+                          </p>
+                        )}
+                        {instructions && (hasSnapshotDestination || draftDestination) && (
+                          <p className="whitespace-pre-line rounded-xl bg-[var(--soft)] px-4 py-3 text-sm leading-relaxed">
+                            {instructions}
                           </p>
                         )}
                       </div>
                       <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                        <div>
-                          <label
-                            htmlFor={`pay-method-${order.id}`}
-                            className="mb-1.5 block text-sm font-bold"
-                          >
-                            Metode pembayaran
-                          </label>
-                          <select
-                            id={`pay-method-${order.id}`}
-                            aria-label={`Metode pembayaran pesanan ${order.orderCode}`}
-                            className="input"
-                            value={draft.method}
-                            onChange={(e) =>
-                              setProofDrafts((d) => ({
-                                ...d,
-                                [order.id]: {
-                                  ...draft,
-                                  method: e.target.value as typeof draft.method,
-                                },
-                              }))
-                            }
-                          >
-                            <option value="dana">DANA</option>
-                            <option value="ovo">OVO</option>
-                            <option value="gopay">GoPay</option>
-                            <option value="bank">Transfer bank</option>
-                          </select>
-                        </div>
-                        <div>
+                        {!fixedMethod && (
+                          <div>
+                            <label
+                              htmlFor={`pay-method-${order.id}`}
+                              className="mb-1.5 block text-sm font-bold"
+                            >
+                              Metode pembayaran
+                            </label>
+                            <select
+                              id={`pay-method-${order.id}`}
+                              aria-label={`Metode pembayaran pesanan ${order.orderCode}`}
+                              className="input"
+                              value={draft.method ?? ""}
+                              onChange={(e) =>
+                                setProofDrafts((d) => ({
+                                  ...d,
+                                  [order.id]: {
+                                    ...draft,
+                                    method: e.target.value
+                                      ? (e.target.value as TransferMethod)
+                                      : null,
+                                  },
+                                }))
+                              }
+                              disabled={paymentMethods.length === 0}
+                            >
+                              <option value="">Pilih metode pembayaran</option>
+                              {paymentMethods.map((m) => (
+                                <option key={m.method} value={m.method}>
+                                  {m.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                        <div className={fixedMethod ? "sm:col-span-2" : ""}>
                           <label
                             htmlFor={`pay-proof-${order.id}`}
                             className="mb-1.5 block text-sm font-bold"
@@ -3014,6 +3907,7 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                             aria-label={`Bukti pembayaran pesanan ${order.orderCode}`}
                             className="input"
                             value={draft.proof}
+                            disabled={!canSubmitProof}
                             onChange={(e) =>
                               setProofDrafts((d) => ({
                                 ...d,
@@ -3027,7 +3921,7 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                       </div>
                       <button
                         type="button"
-                        disabled={busy}
+                        disabled={busy || !canSubmitProof}
                         className="btn-primary mt-4 !px-4 !py-2 text-sm"
                         aria-label={`Kirim bukti pembayaran pesanan ${order.orderCode}`}
                         onClick={() => void submitProof(order)}
@@ -3059,7 +3953,10 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
             action={
               <button
                 type="button"
-                onClick={() => setShowCreate(true)}
+                onClick={() => {
+                  setPaymentChoice(null);
+                  setShowCreate(true);
+                }}
                 className="btn-primary mt-3"
               >
                 <Plus size={17} /> Pesan Layanan
@@ -3205,7 +4102,7 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
 
 function AdminPage({ ctx }: { ctx: Ctx }) {
   const admin = ctx.state.admin;
-  const [platform, setPlatform] = useState<"instagram" | "tiktok" | "youtube" | "telegram" | "website">("instagram");
+  const [platform, setPlatform] = useState<"instagram" | "tiktok" | "youtube" | "telegram">("instagram");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [reward, setReward] = useState("750");
@@ -3220,6 +4117,12 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
   const [minInput, setMinInput] = useState<string>(() => String(ctx.state.settings.minWithdraw));
   const [publicUrlInput, setPublicUrlInput] = useState<string>(() => ctx.state.settings.publicBaseUrl);
   const [supportEmailInput, setSupportEmailInput] = useState<string>(() => ctx.state.settings.supportEmail);
+  const [supportTelegramInput, setSupportTelegramInput] = useState<string>(
+    () => ctx.state.settings.supportTelegramUrl,
+  );
+  const [selectedAdminTicketId, setSelectedAdminTicketId] = useState<number | null>(null);
+  const [adminTicketFilter, setAdminTicketFilter] = useState("all");
+  const [adminTicketSearch, setAdminTicketSearch] = useState("");
   const [userSearch, setUserSearch] = useState("");
   const [txFilter, setTxFilter] = useState("all");
   const [orderFilter, setOrderFilter] = useState("all");
@@ -3255,6 +4158,18 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
   const [topupInstructionsInput, setTopupInstructionsInput] = useState<string>(
     () => ctx.state.settings.topupInstructions,
   );
+  const [paymentMethodDrafts, setPaymentMethodDrafts] = useState<
+    Record<
+      string,
+      {
+        accountName: string;
+        accountNumber: string;
+        bankName: string;
+        qrImage: string;
+        active: boolean;
+      }
+    >
+  >({});
 
   if (!admin) {
     return (
@@ -3347,6 +4262,84 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
     if (result.success) setSupportEmailInput(supportEmail);
   }
 
+  async function saveSupportTelegram(e: FormEvent) {
+    e.preventDefault();
+    const supportTelegramUrl = supportTelegramInput.trim();
+    const result = await ctx.run(() =>
+      api.adminUpdateSupportTelegram({ token: ctx.token, supportTelegramUrl }),
+    );
+    if (result.success) {
+      // Show the canonical link the server stored (username -> t.me URL).
+      setSupportTelegramInput(
+        supportTelegramUrl
+          ? supportTelegramUrl
+              .replace(/^@/, "")
+              .replace(/^(t\.me|telegram\.me)\//i, "https://t.me/")
+              .replace(/^https:\/\/telegram\.me\//i, "https://t.me/")
+              .replace(/\/+$/, "")
+              .replace(/^(?!https:\/\/)/, "https://t.me/")
+          : "",
+      );
+    }
+  }
+
+  function paymentMethodDraftFor(method: PaymentMethodInfo) {
+    return (
+      paymentMethodDrafts[method.method] ?? {
+        accountName: method.accountName,
+        accountNumber: method.accountNumber,
+        bankName: method.bankName,
+        qrImage: method.qrImage,
+        active: method.active,
+      }
+    );
+  }
+
+  async function savePaymentMethod(method: PaymentMethodInfo) {
+    const draft = paymentMethodDraftFor(method);
+    const label = method.label;
+    if (draft.active) {
+      if (draft.accountName.trim().length < 2) {
+        return ctx.toast(
+          `Nama pemilik akun ${label} wajib diisi sebelum metode diaktifkan.`,
+          "error",
+        );
+      }
+      if (
+        method.method !== "qris" &&
+        draft.accountNumber.replace(/[^0-9]/g, "").length < 5
+      ) {
+        return ctx.toast(
+          `Nomor ${method.method === "bank" ? "rekening" : "akun/HP"} ${label} wajib diisi (minimal 5 digit) sebelum metode diaktifkan.`,
+          "error",
+        );
+      }
+      if (method.method === "bank" && draft.bankName.trim().length < 2) {
+        return ctx.toast("Nama bank wajib diisi sebelum metode Bank diaktifkan.", "error");
+      }
+    }
+    setBusy(true);
+    const result = await ctx.run(() =>
+      api.adminUpdatePaymentMethod({
+        token: ctx.token,
+        method: method.method as TransferMethod,
+        accountName: draft.accountName.trim(),
+        accountNumber: method.method === "qris" ? "" : draft.accountNumber.trim(),
+        bankName: method.method === "bank" ? draft.bankName.trim() : "",
+        qrImage: method.method === "qris" ? draft.qrImage : "",
+        active: draft.active,
+      }),
+    );
+    setBusy(false);
+    if (result.success) {
+      setPaymentMethodDrafts((d) => {
+        const next = { ...d };
+        delete next[method.method];
+        return next;
+      });
+    }
+  }
+
   const filteredUsers = admin.users.filter(
     (u) =>
       !userSearch.trim() ||
@@ -3359,6 +4352,19 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
   const filteredOrders = admin.orders.filter(
     (o) => orderFilter === "all" || o.status === orderFilter,
   );
+  const selectedAdminTicket =
+    admin.tickets.find((ticket) => ticket.id === selectedAdminTicketId) ?? null;
+  const filteredAdminTickets = admin.tickets.filter((ticket) => {
+    if (adminTicketFilter !== "all" && ticket.status !== adminTicketFilter) return false;
+    const query = adminTicketSearch.trim().toLowerCase();
+    if (!query) return true;
+    return (
+      ticket.subject.toLowerCase().includes(query) ||
+      ticket.name.toLowerCase().includes(query) ||
+      ticket.email.toLowerCase().includes(query) ||
+      ticketCategoryLabel(ticket.category).toLowerCase().includes(query)
+    );
+  });
 
   function serviceDraftFor(service: State["services"][number]) {
     return (
@@ -3434,7 +4440,10 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
           { label: "Reward tertunda", value: fmtRp(admin.pendingRewardTotal) },
           { label: "Total saldo pengguna", value: fmtRp(admin.totalUserBalance) },
           { label: "Total sudah dibayarkan", value: fmtRp(admin.totalPaidOut) },
-          { label: "Pesan support terbuka", value: `${admin.openTickets.length}` },
+          {
+            label: "Tiket dukungan menunggu balasan",
+            value: `${admin.tickets.filter((ticket) => ticket.status === "open").length}`,
+          },
         ].map((s) => (
           <div key={s.label} className="card p-5">
             <p className="font-display text-2xl font-extrabold">{s.value}</p>
@@ -3524,10 +4533,258 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
           </button>
         </div>
         <p className="mt-3 text-sm text-[var(--dim)]">
-          Ditampilkan di halaman Support dan footer hanya jika diisi. Kosongkan untuk menyembunyikannya —
-          pengguna tetap bisa menghubungi admin lewat formulir Support.
+          Ditampilkan di halaman Dukungan dan footer hanya jika diisi. Kosongkan untuk menyembunyikannya —
+          pengguna tetap bisa menghubungi admin lewat tiket Dukungan.
         </p>
       </form>
+
+      <form onSubmit={saveSupportTelegram} className="card mt-6 p-6">
+        <SectionTitle title="Telegram dukungan resmi" />
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[260px] flex-1">
+            <label htmlFor="admin-support-telegram" className="mb-1.5 block text-sm font-bold">
+              Link atau username Telegram resmi SocialBoost
+            </label>
+            <input
+              id="admin-support-telegram"
+              aria-label="Link atau username Telegram resmi SocialBoost"
+              {...FIELDS.adminUpdateSupportTelegram.supportTelegramUrl}
+              type="text"
+              inputMode="url"
+              className="input"
+              placeholder="@username atau https://t.me/username"
+              value={supportTelegramInput}
+              onChange={(e) => setSupportTelegramInput(e.target.value)}
+            />
+          </div>
+          <button type="submit" className="btn-primary">
+            Simpan Telegram Dukungan
+          </button>
+          <TelegramSupportButton url={ctx.state.settings.supportTelegramUrl} />
+        </div>
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          Isi username atau link Telegram resmi SocialBoost agar tombol <strong className="text-[var(--text)]">Chat Telegram</strong>{" "}
+          tampil di halaman Dukungan dan langsung membuka Telegram tersebut. Secara bawaan sudah
+          terisi Telegram resmi SocialBoost https://t.me/socialboostind; ganti bila perlu, atau
+          kosongkan untuk menyembunyikan tombolnya.
+        </p>
+      </form>
+
+      <section className="card mt-6 p-6" aria-label="Metode Pembayaran">
+        <SectionTitle title="Metode Pembayaran" />
+        <p className="mb-4 text-sm text-[var(--dim)]">
+          Nomor rekening / akun pembayaran kamu. Saat pembeli checkout dan memilih metode
+          (DANA, GoPay, OVO, Bank, atau QRIS), nama pemilik, nomor tujuan atau gambar QRIS, dan
+          total harga tampil otomatis sesuai metode yang dipilih — pembeli tidak mengetik nomor
+          rekening. QRIS sudah terisi gambar QRIS kamu (ULTRAMANSHOP) dan aktif; kamu bisa
+          mengganti gambarnya atau menonaktifkannya kapan saja di bawah. Metode yang
+          dinonaktifkan tidak tampil saat checkout. Detail yang tampil tersimpan bersama
+          pesanan, jadi perubahan di sini hanya berlaku untuk pesanan baru.
+        </p>
+        <div className="grid gap-4 lg:grid-cols-2">
+          {TRANSFER_METHODS.map((meta) => {
+            const method = ctx.state.paymentMethods.find((m) => m.method === meta.id) ?? {
+              method: meta.id,
+              label: meta.label,
+              accountName: "",
+              accountNumber: "",
+              bankName: "",
+              qrImage: meta.id === "qris" ? "default" : "",
+              active: false,
+            };
+            const draft = paymentMethodDraftFor(method);
+            const setDraft = (patch: Partial<typeof draft>) =>
+              setPaymentMethodDrafts((d) => ({
+                ...d,
+                [meta.id]: { ...paymentMethodDraftFor(method), ...patch },
+              }));
+            const methodUsable =
+              method.active &&
+              Boolean(method.accountName.trim()) &&
+              (meta.id === "qris" || Boolean(method.accountNumber.trim()));
+            return (
+              <form
+                key={meta.id}
+                className="rounded-2xl border border-[var(--border)] p-4"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void savePaymentMethod(method);
+                }}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  {meta.id === "qris" && (
+                    <span className="grad flex h-8 w-8 items-center justify-center rounded-xl text-white">
+                      <QrCode size={17} />
+                    </span>
+                  )}
+                  <h3 className="font-display text-base font-extrabold">{meta.label}</h3>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                      methodUsable
+                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                        : "bg-zinc-500/15 text-zinc-500"
+                    }`}
+                  >
+                    {methodUsable ? "Aktif" : "Nonaktif"}
+                  </span>
+                </div>
+                <div className="mt-3 grid gap-3">
+                  <div>
+                    <label
+                      htmlFor={`pay-account-name-${meta.id}`}
+                      className="mb-1.5 block text-sm font-bold"
+                    >
+                      {meta.id === "qris"
+                        ? "Nama pemilik QRIS"
+                        : `Nama pemilik akun ${meta.label}`}
+                    </label>
+                    <input
+                      id={`pay-account-name-${meta.id}`}
+                      aria-label={
+                        meta.id === "qris"
+                          ? "Nama pemilik QRIS"
+                          : `Nama pemilik akun ${meta.label}`
+                      }
+                      className="input !py-2 text-sm"
+                      value={draft.accountName}
+                      onChange={(e) => setDraft({ accountName: e.target.value })}
+                      placeholder={meta.id === "qris" ? "Contoh: ULTRAMANSHOP" : "Contoh: Adi"}
+                      {...FIELDS.adminUpdatePaymentMethod.accountName}
+                    />
+                  </div>
+                  {meta.id === "bank" && (
+                    <div>
+                      <label
+                        htmlFor="pay-bank-name"
+                        className="mb-1.5 block text-sm font-bold"
+                      >
+                        Nama bank
+                      </label>
+                      <input
+                        id="pay-bank-name"
+                        aria-label="Nama bank"
+                        className="input !py-2 text-sm"
+                        value={draft.bankName}
+                        onChange={(e) => setDraft({ bankName: e.target.value })}
+                        placeholder="Contoh: BCA / BRI / Mandiri / DANA Bank"
+                        {...FIELDS.adminUpdatePaymentMethod.bankName}
+                      />
+                    </div>
+                  )}
+                  {meta.id === "qris" ? (
+                    <div>
+                      <p className="mb-1.5 text-sm font-bold">Gambar QRIS</p>
+                      <img
+                        src={qrisImageSrc(draft.qrImage)}
+                        alt={`Kode QRIS a.n. ${draft.accountName || "ULTRAMANSHOP"}`}
+                        className="w-full max-w-[240px] rounded-2xl border border-[var(--border)] bg-white"
+                      />
+                      <p className="mt-2 text-xs text-[var(--dim)]">
+                        {draft.qrImage.startsWith("data:image/")
+                          ? "Gambar QRIS hasil upload kamu. Pembeli yang memilih QRIS akan scan gambar ini."
+                          : "Gambar QRIS bawaan kamu (ULTRAMANSHOP). Pembeli yang memilih QRIS akan scan gambar ini."}
+                      </p>
+                      <label
+                        htmlFor="pay-qris-image"
+                        className="mb-1.5 mt-3 block text-sm font-bold"
+                      >
+                        Ganti gambar QRIS
+                      </label>
+                      <input
+                        id="pay-qris-image"
+                        aria-label="Ganti gambar QRIS"
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="input !py-2 text-sm"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
+                            ctx.toast(
+                              "Gambar QRIS harus berupa PNG, JPG, atau WebP.",
+                              "error",
+                            );
+                            return;
+                          }
+                          void qrImageFileToDataUrl(file)
+                            .then((dataUrl) => {
+                              setDraft({ qrImage: dataUrl });
+                              ctx.toast(
+                                "Gambar QRIS baru dipilih. Tekan Simpan QRIS untuk menerapkannya.",
+                              );
+                            })
+                            .catch(() =>
+                              ctx.toast(
+                                "Gambar QRIS gagal dibaca. Coba gambar PNG/JPG lain yang lebih kecil.",
+                                "error",
+                              ),
+                            );
+                        }}
+                      />
+                      {draft.qrImage.startsWith("data:image/") && (
+                        <button
+                          type="button"
+                          className="btn-ghost mt-3 !px-3 !py-1.5 text-xs"
+                          aria-label="Pakai gambar QRIS bawaan"
+                          onClick={() => setDraft({ qrImage: "default" })}
+                        >
+                          Pakai gambar QRIS bawaan
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div>
+                      <label
+                        htmlFor={`pay-account-number-${meta.id}`}
+                        className="mb-1.5 block text-sm font-bold"
+                      >
+                        {meta.id === "bank"
+                          ? "Nomor rekening"
+                          : `Nomor akun / nomor HP ${meta.label}`}
+                      </label>
+                      <input
+                        id={`pay-account-number-${meta.id}`}
+                        aria-label={`${meta.numberLabel} admin`}
+                        className="input !py-2 text-sm"
+                        value={draft.accountNumber}
+                        onChange={(e) =>
+                          setDraft({
+                            accountNumber: e.target.value.replace(/[^0-9+\-\s]/g, ""),
+                          })
+                        }
+                        placeholder={
+                          meta.id === "bank" ? "Contoh: 1234567890" : "Contoh: 081234567890"
+                        }
+                        inputMode="tel"
+                        {...FIELDS.adminUpdatePaymentMethod.accountNumber}
+                      />
+                    </div>
+                  )}
+                  <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={draft.active}
+                      onChange={(e) => setDraft({ active: e.target.checked })}
+                      className="h-5 w-5 accent-[#f72585]"
+                      aria-label={`Aktifkan metode ${meta.label}`}
+                    />
+                    Aktifkan {meta.label} saat checkout
+                  </label>
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="btn-primary mt-4 !px-4 !py-2 text-sm"
+                  aria-label={`Simpan metode pembayaran ${meta.label}`}
+                >
+                  Simpan {meta.label}
+                </button>
+              </form>
+            );
+          })}
+        </div>
+      </section>
 
       <section className="card mt-6 p-6" aria-label="Kesiapan publik">
         <SectionTitle title="Kesiapan publik" />
@@ -3552,6 +4809,16 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                       ? `Semua ${activeTasks.length} tugas aktif punya tautan tujuan.`
                       : `${withUrl} dari ${activeTasks.length} tugas aktif punya tautan tujuan. Isi tautan asli di Kelola tugas agar pengguna tahu akun/postingan mana yang dikerjakan.`,
                 ready: activeTasks.length > 0 && withUrl === activeTasks.length,
+              },
+              {
+                label: "Metode pembayaran pembeli",
+                detail: (() => {
+                  const active = usablePaymentMethods(ctx.state);
+                  return active.length
+                    ? `${active.map((m) => m.label).join(", ")} aktif — nomor tujuan / gambar QRIS tampil otomatis saat pembeli checkout.`
+                    : "Belum ada metode aktif. Isi nama pemilik dan nomor DANA/GoPay/OVO/Bank, atau aktifkan QRIS, di Metode Pembayaran di atas agar pembeli bisa membayar pesanan.";
+                })(),
+                ready: usablePaymentMethods(ctx.state).length > 0,
               },
               {
                 label: "Pembayaran withdraw",
@@ -3802,6 +5069,22 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                         {fmtRp(order.pricePer1000)}/1.000 · total{" "}
                         <strong className="text-[var(--text)]">{fmtRp(order.totalPrice)}</strong>
                       </p>
+                      {(order.paymentAccountNumber ||
+                        (order.paymentMethod === "qris" && order.paymentQrImage)) && (
+                        <p className="mt-1 text-sm text-[var(--dim)]">
+                          Tujuan pembayaran pesanan ini:{" "}
+                          <strong className="text-[var(--text)]">
+                            {paymentMethodLabel(order.paymentMethod)}
+                            {order.paymentMethod === "bank" && order.paymentBankName
+                              ? ` · ${order.paymentBankName}`
+                              : ""}{" "}
+                            {order.paymentMethod === "qris"
+                              ? `a.n. ${order.paymentAccountName}`
+                              : `· ${order.paymentAccountNumber} a.n. ${order.paymentAccountName}`}
+                          </strong>{" "}
+                          · total {fmtRp(order.totalPrice)}
+                        </p>
+                      )}
                       <p className="mt-1 break-all text-sm text-[var(--dim)]">
                         Pembayaran: {paymentMethodLabel(order.paymentMethod)}
                         {order.paymentProof ? (
@@ -4115,11 +5398,19 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
               <li key={t.id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-[var(--border)] p-4">
                 <div className="min-w-[220px] flex-1">
                   <p className="font-display font-bold">
-                    {fmtRp(t.amount)} via {t.method.toUpperCase()}
+                    {fmtRp(t.amount)} via {paymentMethodLabel(t.method)}
                   </p>
                   <p className="text-sm text-[var(--dim)]">
                     {t.userName} ({t.userEmail}) · {fmtDateTime(t.createdAt)}
                   </p>
+                  {(t.accountNumber || t.method === "qris") && (
+                    <p className="text-sm text-[var(--dim)]">
+                      Tujuan:{" "}
+                      {t.method === "qris"
+                        ? `QRIS a.n. ${t.accountName}`
+                        : `${t.method === "bank" && t.bankName ? `${t.bankName} · ` : ""}${t.accountNumber} a.n. ${t.accountName}`}
+                    </p>
+                  )}
                   <p className="break-all text-sm">
                     Bukti:{" "}
                     {/^https?:\/\//i.test(t.proof) ? (
@@ -4420,7 +5711,7 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                   setNewServicePlatform(e.target.value as typeof newServicePlatform)
                 }
               >
-                {PLATFORMS.filter((p) => p.id !== "website").map((p) => (
+                {PLATFORMS.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.label}
                   </option>
@@ -4534,20 +5825,21 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
           }}
         >
           <label htmlFor="admin-topup-instructions" className="mb-1.5 block text-sm font-bold">
-            Petunjuk pembayaran manual (tujuan transfer)
+            Petunjuk pembayaran tambahan (opsional)
           </label>
           <textarea
             id="admin-topup-instructions"
-            aria-label="Petunjuk pembayaran manual"
+            aria-label="Petunjuk pembayaran tambahan"
             className="input min-h-[90px]"
             value={topupInstructionsInput}
             onChange={(e) => setTopupInstructionsInput(e.target.value)}
-            placeholder="Contoh: Transfer ke DANA 08xx a.n. … lalu kirim tautan/nomor referensi bukti pembayaran."
+            placeholder="Contoh: Transfer tepat sesuai total harga, lalu kirim tautan/nomor referensi bukti pembayaran."
             {...FIELDS.adminUpdateTopupInstructions.topupInstructions}
           />
           <p className="mt-2 text-sm text-[var(--dim)]">
-            Ditampilkan di halaman Kampanye untuk pembayaran pesanan dan isi saldo. Kosongkan bila
-            tujuan transfer belum siap ditampilkan.
+            Ditampilkan di halaman Kampanye bersama detail Metode Pembayaran (nomor tujuan / gambar QRIS dari
+            pengaturan Metode Pembayaran di Panel Admin). Kosongkan bila tidak ada petunjuk
+            tambahan.
           </p>
           <button type="submit" className="btn-primary mt-4">
             Simpan Petunjuk Pembayaran
@@ -4892,31 +6184,100 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
         )}
       </section>
 
-      <section className="card mt-6 p-6">
-        <SectionTitle title={`Pesan support terbuka (${admin.openTickets.length})`} />
-        {admin.openTickets.length ? (
-          <ul className="flex flex-col gap-3">
-            {admin.openTickets.map((t) => (
-              <li key={t.id} className="rounded-2xl border border-[var(--border)] p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="font-display font-bold">{t.subject}</p>
-                  <button
-                    type="button"
-                    className="btn-ghost !px-3.5 !py-1.5 text-sm"
-                    onClick={() => ctx.run(() => api.adminCloseTicket({ token: ctx.token, ticketId: t.id }))}
-                  >
-                    Tandai Dibalas
-                  </button>
-                </div>
-                <p className="mt-1 text-sm text-[var(--dim)]">
-                  {t.name} ({t.email}) · {fmtDateTime(t.createdAt)}
-                </p>
-                <p className="mt-2 text-sm">{t.message}</p>
-              </li>
-            ))}
-          </ul>
+      <section className="card mt-6 p-6" aria-label="Tiket dukungan pengguna">
+        <SectionTitle
+          title={`Tiket Dukungan (${admin.tickets.length})`}
+          action={
+            <span className="text-sm font-semibold text-[var(--dim)]">
+              {admin.tickets.filter((ticket) => ticket.status === "open").length} menunggu balasan
+            </span>
+          }
+        />
+        {selectedAdminTicket ? (
+          <TicketConversation
+            key={selectedAdminTicket.id}
+            ctx={ctx}
+            ticket={selectedAdminTicket}
+            adminView
+            embedded
+            onBack={() => setSelectedAdminTicketId(null)}
+          />
         ) : (
-          <p className="text-sm text-[var(--dim)]">Tidak ada pesan support yang terbuka.</p>
+          <>
+            <div className="flex flex-col gap-3">
+              <div className="relative">
+                <Search
+                  size={17}
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--dim)]"
+                />
+                <input
+                  aria-label="Cari tiket dukungan"
+                  className="input !rounded-full !pl-10"
+                  value={adminTicketSearch}
+                  onChange={(e) => setAdminTicketSearch(e.target.value)}
+                  placeholder="Cari judul, nama, email, atau kategori tiket…"
+                />
+              </div>
+              <div className="flex flex-wrap gap-2" aria-label="Filter status tiket admin">
+                {[
+                  { id: "all", label: "Semua" },
+                  { id: "open", label: "Terbuka" },
+                  { id: "answered", label: "Dijawab" },
+                  { id: "closed", label: "Ditutup" },
+                ].map((filter) => (
+                  <button
+                    key={filter.id}
+                    type="button"
+                    aria-pressed={adminTicketFilter === filter.id}
+                    onClick={() => setAdminTicketFilter(filter.id)}
+                    className={`chip ${adminTicketFilter === filter.id ? "chip-active" : ""}`}
+                  >
+                    {filter.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {filteredAdminTickets.length ? (
+              <ul className="mt-5 flex flex-col gap-3">
+                {filteredAdminTickets.map((ticket) => {
+                  const lastMessage = ticket.messages[ticket.messages.length - 1];
+                  return (
+                    <li key={ticket.id}>
+                      <button
+                        type="button"
+                        aria-label={`Buka tiket ${ticket.subject} dari ${ticket.name}`}
+                        onClick={() => setSelectedAdminTicketId(ticket.id)}
+                        className="flex w-full items-start gap-3 rounded-2xl border border-[var(--border)] p-4 text-left transition hover:border-[var(--accent)] hover:bg-[var(--soft)]"
+                      >
+                        <span className="grad flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-white">
+                          <MessageCircle size={20} />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-display font-bold">{ticket.subject}</span>
+                          <span className="mt-0.5 line-clamp-2 block text-sm text-[var(--dim)]">
+                            {lastMessage?.senderRole === "admin" ? "Dukungan: " : ""}
+                            {lastMessage?.body ?? ticket.message}
+                          </span>
+                          <span className="mt-1 block text-xs text-[var(--dim)]">
+                            {ticket.name} ({ticket.email}) · {ticketCategoryLabel(ticket.category)} ·{" "}
+                            {fmtDateTime(ticket.updatedAt)}
+                            {ticket.userId === null ? " · Tamu" : ""}
+                          </span>
+                        </span>
+                        <StatusBadge status={ticket.status} />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="mt-5 text-sm text-[var(--dim)]">
+                {admin.tickets.length
+                  ? "Tidak ada tiket yang cocok dengan filter atau pencarian ini."
+                  : "Belum ada tiket dukungan dari pengguna."}
+              </p>
+            )}
+          </>
         )}
       </section>
     </div>
@@ -5113,8 +6474,10 @@ const NAV_ITEMS: Array<{ page: Page; label: string; icon: ReactNode }> = [
   { page: "transactions", label: "Riwayat Transaksi", icon: <ReceiptText size={19} /> },
   { page: "campaigns", label: "Kampanye", icon: <Megaphone size={19} /> },
   { page: "profile", label: "Profil", icon: <User size={19} /> },
-  { page: "faq", label: "FAQ", icon: <CircleQuestionMark size={19} /> },
-  { page: "support", label: "Support", icon: <LifeBuoy size={19} /> },
+  { page: "support", label: "Dukungan", icon: <LifeBuoy size={19} /> },
+  { page: "guide", label: "Panduan", icon: <BookOpen size={19} /> },
+  { page: "faq", label: "Tanya Jawab (FAQ)", icon: <CircleQuestionMark size={19} /> },
+  { page: "terms", label: "Aturan", icon: <ShieldCheck size={19} /> },
 ];
 
 const MOBILE_NAV: Array<{ page: Page; label: string; icon: ReactNode }> = [
@@ -5332,6 +6695,10 @@ export function App() {
           <PublicShell ctx={ctx} theme={theme} onToggleTheme={toggleTheme}>
             <TasksPage ctx={ctx} />
           </PublicShell>
+        ) : page === "guide" ? (
+          <PublicShell ctx={ctx} theme={theme} onToggleTheme={toggleTheme}>
+            <GuidePage ctx={ctx} />
+          </PublicShell>
         ) : page === "faq" ? (
           <PublicShell ctx={ctx} theme={theme} onToggleTheme={toggleTheme}>
             <FaqPage ctx={ctx} />
@@ -5531,6 +6898,8 @@ export function App() {
             <CampaignsPage ctx={ctx} />
           ) : page === "profile" ? (
             <ProfilePage ctx={ctx} onLogout={handleLogout} />
+          ) : page === "guide" ? (
+            <GuidePage ctx={ctx} />
           ) : page === "faq" ? (
             <FaqPage ctx={ctx} />
           ) : page === "support" ? (
@@ -5599,7 +6968,7 @@ function PublicShell({
           <nav className="hidden items-center gap-6 text-sm font-semibold text-[var(--dim)] md:flex" aria-label="Navigasi utama">
             <button type="button" onClick={() => ctx.go("tasks")} className="hover:text-[var(--accent)]">Tugas</button>
             <button type="button" onClick={() => ctx.go("faq")} className="hover:text-[var(--accent)]">FAQ</button>
-            <button type="button" onClick={() => ctx.go("support")} className="hover:text-[var(--accent)]">Support</button>
+            <button type="button" onClick={() => ctx.go("support")} className="hover:text-[var(--accent)]">Dukungan</button>
           </nav>
           <div className="flex items-center gap-2">
             <ThemeToggle theme={theme} onToggle={onToggleTheme} />

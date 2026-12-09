@@ -1,8 +1,11 @@
 import { defineAction, z, type ActionsModule, type SpaceDb } from "@hatch/space-sdk";
-import { and, desc, eq, gte, lt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
 import * as schema from "./schema";
 
 const DEFAULT_MIN_WITHDRAW = 10000;
+// Owner-provided official Telegram support link; the default value of the
+// support_telegram_url setting (admin can change/clear it in Panel Admin).
+const DEFAULT_SUPPORT_TELEGRAM_URL = "https://t.me/socialboostind";
 const REFERRAL_BONUS = 500;
 
 type Db = SpaceDb<typeof schema>;
@@ -144,6 +147,51 @@ function normalizePublicBaseUrl(raw: string): { url: string } | { error: string 
   return { url: `${parsed.origin}${path}` };
 }
 
+// Normalizes the admin-supplied official Telegram support contact. Admin
+// may paste a username, @username, t.me/username, or a full t.me link
+// (including a +invite link); only Telegram hosts are accepted so the
+// "Chat Telegram" button can never point somewhere else. Empty stays empty
+// (button hidden); the stored setting defaults to the owner's official
+// link (DEFAULT_SUPPORT_TELEGRAM_URL) until admin changes/clears it.
+function normalizeSupportTelegramUrl(raw: string): { url: string } | { error: string } {
+  const value = raw.trim();
+  if (!value) return { url: "" };
+  const invalid = {
+    error:
+      "Link Telegram tidak valid. Isi username (mis. @socialboost) atau link https://t.me/username.",
+  };
+  let candidate = value;
+  if (/^(t\.me|telegram\.me)\//i.test(candidate)) candidate = `https://${candidate}`;
+  if (/^https?:\/\//i.test(candidate)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      return invalid;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== "https:" ||
+      (host !== "t.me" && host !== "telegram.me") ||
+      parsed.username ||
+      parsed.password ||
+      parsed.port ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return invalid;
+    }
+    const segment = parsed.pathname.replace(/^\/+|\/+$/g, "");
+    if (/^\+[A-Za-z0-9_-]{8,}$/.test(segment)) return { url: `https://t.me/${segment}` };
+    if (/^[A-Za-z0-9_]{5,32}$/.test(segment)) return { url: `https://t.me/${segment}` };
+    return invalid;
+  }
+  const username = candidate.replace(/^@/, "");
+  if (/^\+[A-Za-z0-9_-]{8,}$/.test(username)) return { url: `https://t.me/${username}` };
+  if (/^[A-Za-z0-9_]{5,32}$/.test(username)) return { url: `https://t.me/${username}` };
+  return invalid;
+}
+
 // Tasks must stay within social-platform policies: no bots, spam, fake
 // accounts, bought engagement, or deceptive activity.
 const BANNED_TASK_PATTERN =
@@ -173,7 +221,7 @@ async function notify(db: Db, userId: number, title: string, body: string) {
 
 // ------------------------------------------------------------- advertiser
 // Manual ordering system: buyers order a service, pay by manual transfer
-// (DANA/OVO/GoPay/bank) or from their verified advertiser balance, and an
+// (DANA/OVO/GoPay/bank/QRIS) or from their verified advertiser balance, and an
 // admin verifies payment before the order is processed by hand. There is
 // deliberately no Provider API integration yet; the services/orders tables
 // carry nullable provider_* columns so one can be connected later without
@@ -423,6 +471,117 @@ const ORDER_STATUS_LABELS: Record<string, string> = {
   refunded: "Refund",
 };
 
+// Admin payment accounts (manual transfer destinations). A method is only
+// offered to buyers when admin activated it and filled name + number
+// (plus bank name for bank); the exact account shown is snapshotted onto
+// each order/top-up so later edits never rewrite payment history. QRIS is
+// the fifth method: it needs no account number, buyers scan the QR image.
+// Until admin saves a QRIS row it defaults to the owner's own QRIS
+// (ULTRAMANSHOP, bundled image in the client) and is active; saving a row
+// lets admin deactivate it, rename the owner, or replace the image.
+const PAYMENT_METHOD_KEYS = ["dana", "gopay", "ovo", "bank", "qris"] as const;
+type PaymentMethodKey = (typeof PAYMENT_METHOD_KEYS)[number];
+
+const PAYMENT_METHOD_LABELS: Record<PaymentMethodKey, string> = {
+  dana: "DANA",
+  gopay: "GoPay",
+  ovo: "OVO",
+  bank: "Transfer bank",
+  qris: "QRIS",
+};
+
+// Owner name printed on the bundled default QRIS image.
+const DEFAULT_QRIS_ACCOUNT_NAME = "ULTRAMANSHOP";
+// qrImage value meaning "the bundled default QRIS image" (a data URL means
+// admin uploaded a replacement image; "" means not QRIS / no snapshot).
+const QR_IMAGE_DEFAULT = "default";
+const QR_IMAGE_DATA_URL = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+const paymentMethodOut = z.object({
+  method: z.string(),
+  label: z.string(),
+  accountName: z.string(),
+  accountNumber: z.string(),
+  bankName: z.string(),
+  qrImage: z.string(),
+  active: z.boolean(),
+});
+
+type PaymentMethodInfo = z.infer<typeof paymentMethodOut>;
+
+function paymentMethodUsable(info: PaymentMethodInfo): boolean {
+  if (!info.active || info.accountName.trim().length === 0) return false;
+  // QRIS is paid by scanning the QR image (bundled default or admin's
+  // replacement), so it needs no account number.
+  if (info.method === "qris") return true;
+  return (
+    info.accountNumber.trim().length > 0 &&
+    (info.method !== "bank" || info.bankName.trim().length > 0)
+  );
+}
+
+async function loadPaymentMethods(db: Db): Promise<PaymentMethodInfo[]> {
+  const rows = await db.select().from(schema.paymentMethods);
+  const byMethod = new Map(rows.map((r) => [r.method, r]));
+  return PAYMENT_METHOD_KEYS.map((method) => {
+    const row = byMethod.get(method);
+    if (method === "qris") {
+      // No saved row yet: the owner's QRIS is already filled in and active.
+      if (!row) {
+        return {
+          method,
+          label: PAYMENT_METHOD_LABELS[method],
+          accountName: DEFAULT_QRIS_ACCOUNT_NAME,
+          accountNumber: "",
+          bankName: "",
+          qrImage: QR_IMAGE_DEFAULT,
+          active: true,
+        };
+      }
+      return {
+        method,
+        label: PAYMENT_METHOD_LABELS[method],
+        accountName: row.accountName,
+        accountNumber: "",
+        bankName: "",
+        qrImage: row.qrImage || QR_IMAGE_DEFAULT,
+        active: row.active === 1,
+      };
+    }
+    return {
+      method,
+      label: PAYMENT_METHOD_LABELS[method],
+      accountName: row?.accountName ?? "",
+      accountNumber: row?.accountNumber ?? "",
+      bankName: method === "bank" ? (row?.bankName ?? "") : "",
+      qrImage: "",
+      active: row?.active === 1,
+    };
+  });
+}
+
+async function usablePaymentMethod(
+  db: Db,
+  method: PaymentMethodKey,
+): Promise<PaymentMethodInfo | null> {
+  const all = await loadPaymentMethods(db);
+  const info = all.find((m) => m.method === method);
+  return info && paymentMethodUsable(info) ? info : null;
+}
+
+function paymentDestinationText(info: {
+  method: string;
+  accountName: string;
+  accountNumber: string;
+  bankName: string;
+}): string {
+  const label =
+    PAYMENT_METHOD_LABELS[info.method as PaymentMethodKey] ?? info.method.toUpperCase();
+  if (info.method === "qris") return `${label} a.n. ${info.accountName}`;
+  const bank = info.method === "bank" && info.bankName ? ` ${info.bankName}` : "";
+  return `${label}${bank} ${info.accountNumber} a.n. ${info.accountName}`;
+}
+
 const orderOut = z.object({
   id: z.number(),
   orderCode: z.string(),
@@ -435,6 +594,10 @@ const orderOut = z.object({
   totalPrice: z.number(),
   status: z.string(),
   paymentMethod: z.string().nullable(),
+  paymentAccountName: z.string(),
+  paymentAccountNumber: z.string(),
+  paymentBankName: z.string(),
+  paymentQrImage: z.string(),
   paymentProof: z.string(),
   paymentSubmittedAt: z.number().nullable(),
   paymentVerifiedAt: z.number().nullable(),
@@ -472,6 +635,10 @@ function toOrderOut(order: OrderRow, history: OrderHistoryRow[]) {
     totalPrice: order.totalPrice,
     status: order.status,
     paymentMethod: order.paymentMethod,
+    paymentAccountName: order.paymentAccountName,
+    paymentAccountNumber: order.paymentAccountNumber,
+    paymentBankName: order.paymentBankName,
+    paymentQrImage: order.paymentQrImage,
     paymentProof: order.paymentProof,
     paymentSubmittedAt: order.paymentSubmittedAt,
     paymentVerifiedAt: order.paymentVerifiedAt,
@@ -558,6 +725,10 @@ const topupOut = z.object({
   id: z.number(),
   amount: z.number(),
   method: z.string(),
+  accountName: z.string(),
+  accountNumber: z.string(),
+  bankName: z.string(),
+  qrImage: z.string(),
   proof: z.string(),
   status: z.string(),
   createdAt: z.number(),
@@ -569,6 +740,10 @@ function toTopupOut(t: typeof schema.advertiserTopups.$inferSelect) {
     id: t.id,
     amount: t.amount,
     method: t.method,
+    accountName: t.accountName,
+    accountNumber: t.accountNumber,
+    bankName: t.bankName,
+    qrImage: t.qrImage,
     proof: t.proof,
     status: t.status,
     createdAt: t.createdAt,
@@ -671,6 +846,86 @@ function toTaskOut(t: typeof schema.tasks.$inferSelect, quotaLeft: number | null
     campaignId: t.campaignId,
     quotaLeft,
     createdAt: t.createdAt,
+  };
+}
+
+// Support tickets (Dukungan): a logged-in user opens a ticket with a title,
+// category, and opening message, then converses with admin in the ticket
+// thread. Status flow: open (Terbuka, waiting for admin) -> answered
+// (Dijawab, admin replied) -> open again when the user replies -> closed
+// (Ditutup, by admin; no further replies). Guests can still send the
+// one-way form (e.g. password-reset requests) without an account.
+const TICKET_CATEGORIES = [
+  "akun",
+  "tugas",
+  "saldo",
+  "pengiklan",
+  "pembayaran",
+  "lainnya",
+] as const;
+
+const ticketMessageOut = z.object({
+  id: z.number(),
+  senderRole: z.string(),
+  senderName: z.string(),
+  body: z.string(),
+  createdAt: z.number(),
+});
+
+const ticketOut = z.object({
+  id: z.number(),
+  userId: z.number().nullable(),
+  name: z.string(),
+  email: z.string(),
+  category: z.string(),
+  subject: z.string(),
+  message: z.string(),
+  status: z.string(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  messages: z.array(ticketMessageOut),
+});
+
+type TicketRow = typeof schema.tickets.$inferSelect;
+type TicketMessageRow = typeof schema.ticketMessages.$inferSelect;
+
+function toTicketOut(ticket: TicketRow, replies: TicketMessageRow[]) {
+  const thread = replies
+    .filter((m) => m.ticketId === ticket.id)
+    .sort((a, b) => a.id - b.id);
+  const lastActivity = thread.reduce(
+    (latest, m) => Math.max(latest, m.createdAt),
+    Math.max(ticket.createdAt, ticket.updatedAt),
+  );
+  return {
+    id: ticket.id,
+    userId: ticket.userId,
+    name: ticket.name,
+    email: ticket.email,
+    category: ticket.category,
+    subject: ticket.subject,
+    message: ticket.message,
+    status: ticket.status,
+    createdAt: ticket.createdAt,
+    updatedAt: lastActivity,
+    // The opening message is always the first bubble, so tickets created
+    // before threaded replies existed still show their full conversation.
+    messages: [
+      {
+        id: 0,
+        senderRole: "user",
+        senderName: ticket.name,
+        body: ticket.message,
+        createdAt: ticket.createdAt,
+      },
+      ...thread.map((m) => ({
+        id: m.id,
+        senderRole: m.senderRole,
+        senderName: m.senderName,
+        body: m.body,
+        createdAt: m.createdAt,
+      })),
+    ],
   };
 }
 
@@ -848,8 +1103,12 @@ export const Actions = {
         referralBonus: z.number(),
         publicBaseUrl: z.string(),
         supportEmail: z.string(),
+        supportTelegramUrl: z.string(),
         topupInstructions: z.string(),
       }),
+      // Admin sees all five methods (to edit them); buyers only see the
+      // active, complete ones they can actually pay to.
+      paymentMethods: z.array(paymentMethodOut),
       services: z.array(serviceOut),
       tasks: z.array(taskOut),
       user: userOut.nullable(),
@@ -905,15 +1164,7 @@ export const Actions = {
           bonusPaid: z.boolean(),
         }),
       ),
-      tickets: z.array(
-        z.object({
-          id: z.number(),
-          subject: z.string(),
-          message: z.string(),
-          status: z.string(),
-          createdAt: z.number(),
-        }),
-      ),
+      tickets: z.array(ticketOut),
       campaigns: z.array(campaignOut),
       orders: z.array(orderOut),
       topups: z.array(topupOut),
@@ -980,16 +1231,7 @@ export const Actions = {
               createdAt: z.number(),
             }),
           ),
-          openTickets: z.array(
-            z.object({
-              id: z.number(),
-              name: z.string(),
-              email: z.string(),
-              subject: z.string(),
-              message: z.string(),
-              createdAt: z.number(),
-            }),
-          ),
+          tickets: z.array(ticketOut),
           campaigns: z.array(
             campaignOut.extend({ userName: z.string(), userEmail: z.string() }),
           ),
@@ -1063,12 +1305,25 @@ export const Actions = {
         referralBonus: REFERRAL_BONUS,
         publicBaseUrl: settingsRow?.publicBaseUrl ?? "",
         supportEmail: settingsRow?.supportEmail ?? "",
+        // No settings row yet = fresh install: show the default official
+        // link. An existing row's empty string means admin cleared it.
+        supportTelegramUrl: settingsRow
+          ? settingsRow.supportTelegramUrl
+          : DEFAULT_SUPPORT_TELEGRAM_URL,
         topupInstructions: settingsRow?.topupInstructions ?? "",
       };
       const user = await authUser(db, args.token);
+      const allPaymentMethods = await loadPaymentMethods(db);
+      const paymentMethods =
+        user?.role === "admin"
+          ? allPaymentMethods
+          : user
+            ? allPaymentMethods.filter(paymentMethodUsable)
+            : [];
       if (!user) {
         return {
           settings,
+          paymentMethods,
           services,
           tasks,
           user: null,
@@ -1116,7 +1371,19 @@ export const Actions = {
         .select()
         .from(schema.tickets)
         .where(eq(schema.tickets.userId, user.id))
-        .orderBy(desc(schema.tickets.id));
+        .orderBy(desc(schema.tickets.updatedAt), desc(schema.tickets.id));
+      const ticketReplies = ticketRows.length
+        ? await db
+            .select()
+            .from(schema.ticketMessages)
+            .where(
+              inArray(
+                schema.ticketMessages.ticketId,
+                ticketRows.map((t) => t.id),
+              ),
+            )
+            .orderBy(schema.ticketMessages.id)
+        : [];
       const myCampaigns = allCampaigns.filter((c) => c.userId === user.id);
       const myTopups = await db
         .select()
@@ -1153,11 +1420,14 @@ export const Actions = {
           .from(schema.transactions)
           .orderBy(desc(schema.transactions.id))
           .limit(100);
-        const openTickets = await db
+        const allTicketRows = await db
           .select()
           .from(schema.tickets)
-          .where(eq(schema.tickets.status, "open"))
-          .orderBy(desc(schema.tickets.id));
+          .orderBy(desc(schema.tickets.updatedAt), desc(schema.tickets.id));
+        const allTicketReplies = await db
+          .select()
+          .from(schema.ticketMessages)
+          .orderBy(schema.ticketMessages.id);
         const pendingTopupRows = await db
           .select()
           .from(schema.advertiserTopups)
@@ -1224,14 +1494,7 @@ export const Actions = {
             status: w.status,
             createdAt: w.createdAt,
           })),
-          openTickets: openTickets.map((t) => ({
-            id: t.id,
-            name: t.name,
-            email: t.email,
-            subject: t.subject,
-            message: t.message,
-            createdAt: t.createdAt,
-          })),
+          tickets: allTicketRows.map((t) => toTicketOut(t, allTicketReplies)),
           campaigns: allCampaigns.map((c) => ({
             ...toCampaignOut(c),
             userName: userById.get(c.userId)?.name ?? "-",
@@ -1277,6 +1540,7 @@ export const Actions = {
       const taskByIdAll = new Map(allTasks.map((t) => [t.id, t]));
       return {
         settings,
+        paymentMethods,
         services,
         tasks,
         user: toUserOut(user),
@@ -1322,13 +1586,7 @@ export const Actions = {
           createdAt: r.createdAt,
           bonusPaid: r.referralBonusPaid === 1,
         })),
-        tickets: ticketRows.map((t) => ({
-          id: t.id,
-          subject: t.subject,
-          message: t.message,
-          status: t.status,
-          createdAt: t.createdAt,
-        })),
+        tickets: ticketRows.map((t) => toTicketOut(t, ticketReplies)),
         campaigns: myCampaigns.map(toCampaignOut),
         orders: allOrders
           .filter((o) => o.userId === user.id)
@@ -1752,29 +2010,126 @@ export const Actions = {
   }),
 
   createTicket: defineAction({
-    description: "Sends a support message to the SocialBoost admin.",
+    description:
+      "Creates a support ticket (title, category, message); signed-in users converse with admin in the ticket thread, guests send a one-way message.",
     request: z.object({
       token: z.string().max(200).default(""),
       name: z.string().trim().min(2, "Nama wajib diisi").max(60),
       email: z.string().trim().email("Format email tidak valid").max(120),
-      subject: z.string().trim().min(3, "Subjek wajib diisi").max(120),
+      category: z.enum(TICKET_CATEGORIES).default("lainnya"),
+      subject: z.string().trim().min(3, "Judul tiket wajib diisi").max(120),
       message: z.string().trim().min(10, "Pesan minimal 10 karakter").max(2000),
     }),
     response: resultOut,
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await authUser(db, args.token);
+      const now = Date.now();
       await db.insert(schema.tickets).values({
         userId: user?.id ?? null,
-        name: args.name,
-        email: args.email.toLowerCase(),
+        // A signed-in ticket always carries the account identity, whatever
+        // the form sent, so tickets cannot impersonate another user.
+        name: user?.name ?? args.name,
+        email: user?.email ?? args.email.toLowerCase(),
+        category: args.category,
         subject: args.subject,
         message: args.message,
         status: "open",
-        createdAt: Date.now(),
+        createdAt: now,
+        updatedAt: now,
       });
+      if (user && user.role !== "admin") {
+        const admins = await db
+          .select()
+          .from(schema.users)
+          .where(eq(schema.users.role, "admin"));
+        for (const admin of admins) {
+          await notify(
+            db,
+            admin.id,
+            "Tiket dukungan baru",
+            `${user.name} membuat tiket “${args.subject}”. Balas dari Panel Admin.`,
+          );
+        }
+      }
       ctx.invalidateQueries();
-      return ok("Pesan terkirim. Admin akan membalas lewat email kamu.");
+      return ok(
+        user
+          ? "Tiket dukungan dibuat. Balasan admin akan muncul di percakapan tiket ini."
+          : "Pesan terkirim. Admin akan membalas lewat email kamu.",
+      );
+    },
+  }),
+
+  replyTicket: defineAction({
+    description:
+      "Adds a reply to a support ticket conversation; the ticket owner and admins can reply until the ticket is closed.",
+    request: z.object({
+      token: z.string().max(200),
+      ticketId: z.number().int().positive(),
+      body: z.string().trim().min(2, "Balasan minimal 2 karakter").max(2000),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await authUser(db, args.token);
+      if (!user) return fail("Sesi berakhir. Silakan masuk lagi.");
+      const rows = await db
+        .select()
+        .from(schema.tickets)
+        .where(eq(schema.tickets.id, args.ticketId))
+        .limit(1);
+      const ticket = rows[0];
+      const isAdmin = user.role === "admin";
+      if (!ticket || (!isAdmin && ticket.userId !== user.id)) {
+        return fail("Tiket tidak ditemukan.");
+      }
+      if (ticket.status === "closed") {
+        return fail("Tiket ini sudah ditutup. Buat tiket baru bila masih perlu bantuan.");
+      }
+      const now = Date.now();
+      await db.insert(schema.ticketMessages).values({
+        ticketId: ticket.id,
+        senderUserId: user.id,
+        senderRole: isAdmin ? "admin" : "user",
+        senderName: isAdmin ? "Dukungan SocialBoost" : user.name,
+        body: args.body,
+        createdAt: now,
+      });
+      await db
+        .update(schema.tickets)
+        .set({
+          // Admin reply = Dijawab; owner reply reopens it as Terbuka so
+          // admin sees it is waiting again.
+          status: isAdmin ? "answered" : "open",
+          updatedAt: now,
+        })
+        .where(eq(schema.tickets.id, ticket.id));
+      if (isAdmin && ticket.userId !== null && ticket.userId !== user.id) {
+        await notify(
+          db,
+          ticket.userId,
+          "Balasan dukungan",
+          `Admin membalas tiket “${ticket.subject}”. Buka halaman Dukungan untuk melihatnya.`,
+        );
+      }
+      if (!isAdmin) {
+        const admins = await db
+          .select()
+          .from(schema.users)
+          .where(eq(schema.users.role, "admin"));
+        for (const admin of admins) {
+          if (admin.id === user.id) continue;
+          await notify(
+            db,
+            admin.id,
+            "Balasan tiket dukungan",
+            `${user.name} membalas tiket “${ticket.subject}”.`,
+          );
+        }
+      }
+      ctx.invalidateQueries();
+      return ok(isAdmin ? "Balasan terkirim ke pengguna." : "Balasan terkirim ke dukungan.");
     },
   }),
 
@@ -1782,7 +2137,7 @@ export const Actions = {
     description: "Admin: adds a new task to the catalog.",
     request: z.object({
       token: z.string().max(200),
-      platform: z.enum(["instagram", "tiktok", "youtube", "telegram", "website"]),
+      platform: z.enum(["instagram", "tiktok", "youtube", "telegram"]),
       title: z.string().trim().min(3, "Judul tugas wajib diisi").max(120),
       description: z.string().trim().min(5, "Deskripsi wajib diisi").max(500),
       reward: z.number().int().min(50, "Reward minimal Rp50").max(1000000),
@@ -1995,6 +2350,136 @@ export const Actions = {
         supportEmail
           ? `Email support disimpan dan ditampilkan di halaman Support dan footer: ${supportEmail}.`
           : "Email support dikosongkan dan tidak ditampilkan.",
+      );
+    },
+  }),
+
+  adminUpdateSupportTelegram: defineAction({
+    description:
+      "Admin: sets the official SocialBoost Telegram support link/username shown as a Chat Telegram button on the Dukungan page (empty hides it).",
+    request: z.object({
+      token: z.string().max(200),
+      supportTelegramUrl: z.string().trim().max(300),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await authUser(db, args.token);
+      if (!user || user.role !== "admin") return fail("Hanya admin yang bisa mengubah pengaturan.");
+      const normalized = normalizeSupportTelegramUrl(args.supportTelegramUrl);
+      if ("error" in normalized) return fail(normalized.error);
+      const existing = await getSettingsRow(db);
+      if (existing) {
+        await db
+          .update(schema.settings)
+          .set({ supportTelegramUrl: normalized.url, supportTelegramSeeded: 1 })
+          .where(eq(schema.settings.id, 1));
+      } else {
+        await db.insert(schema.settings).values({
+          id: 1,
+          minWithdraw: DEFAULT_MIN_WITHDRAW,
+          supportTelegramUrl: normalized.url,
+          supportTelegramSeeded: 1,
+        });
+      }
+      ctx.invalidateQueries();
+      return ok(
+        normalized.url
+          ? `Telegram dukungan disimpan. Tombol Chat Telegram sekarang membuka ${normalized.url}.`
+          : "Telegram dukungan dikosongkan. Tombol Chat Telegram tidak ditampilkan.",
+      );
+    },
+  }),
+
+  adminUpdatePaymentMethod: defineAction({
+    description:
+      "Admin: saves the payment account (owner name, number, bank name, or QRIS image) for DANA/GoPay/OVO/Bank/QRIS and activates or deactivates that method at checkout.",
+    request: z.object({
+      token: z.string().max(200),
+      method: z.enum(PAYMENT_METHOD_KEYS),
+      accountName: z.string().trim().max(100, "Nama pemilik maksimal 100 karakter"),
+      accountNumber: z.string().trim().max(50, "Nomor akun maksimal 50 karakter"),
+      bankName: z.string().trim().max(100, "Nama bank maksimal 100 karakter").default(""),
+      // QRIS only: "default" (bundled image) or a replacement image data URL.
+      qrImage: z
+        .string()
+        .max(1_600_000, "Gambar QRIS terlalu besar. Pilih gambar yang lebih kecil.")
+        .default(""),
+      active: z.boolean(),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await authUser(db, args.token);
+      if (!admin || admin.role !== "admin") {
+        return fail("Hanya admin yang bisa mengubah metode pembayaran.");
+      }
+      const label = PAYMENT_METHOD_LABELS[args.method];
+      const accountName = args.accountName.trim();
+      // QRIS has no account number/bank name; buyers scan the QR image.
+      const accountNumber = args.method === "qris" ? "" : args.accountNumber.trim();
+      const bankName = args.method === "bank" ? args.bankName.trim() : "";
+      let qrImage = "";
+      if (args.method === "qris") {
+        const raw = args.qrImage.trim();
+        if (raw && raw !== QR_IMAGE_DEFAULT) {
+          if (!QR_IMAGE_DATA_URL.test(raw)) {
+            return fail("Gambar QRIS harus berupa gambar PNG, JPG, atau WebP.");
+          }
+          qrImage = raw;
+        }
+        // "" / "default" stores "" = bundled default QRIS image.
+      }
+      if (accountNumber && !/^[0-9+\-\s]+$/.test(accountNumber)) {
+        return fail(
+          `Nomor ${args.method === "bank" ? "rekening" : "akun"} ${label} hanya boleh berisi angka, spasi, tanda hubung, atau +.`,
+        );
+      }
+      if (args.active) {
+        if (accountName.length < 2) {
+          return fail(`Nama pemilik akun ${label} wajib diisi sebelum metode diaktifkan.`);
+        }
+        if (
+          args.method !== "qris" &&
+          accountNumber.replace(/[^0-9]/g, "").length < 5
+        ) {
+          return fail(
+            `Nomor ${args.method === "bank" ? "rekening" : "akun/HP"} ${label} wajib diisi (minimal 5 digit) sebelum metode diaktifkan.`,
+          );
+        }
+        if (args.method === "bank" && bankName.length < 2) {
+          return fail("Nama bank wajib diisi sebelum metode Bank diaktifkan.");
+        }
+      }
+      const values = {
+        method: args.method,
+        accountName,
+        accountNumber,
+        bankName,
+        qrImage,
+        active: args.active ? 1 : 0,
+        updatedAt: Date.now(),
+      };
+      const existing = await db
+        .select()
+        .from(schema.paymentMethods)
+        .where(eq(schema.paymentMethods.method, args.method))
+        .limit(1);
+      if (existing[0]) {
+        await db
+          .update(schema.paymentMethods)
+          .set(values)
+          .where(eq(schema.paymentMethods.method, args.method));
+      } else {
+        await db.insert(schema.paymentMethods).values(values);
+      }
+      ctx.invalidateQueries();
+      return ok(
+        args.active
+          ? args.method === "qris"
+            ? `Metode QRIS aktif. Pembeli yang memilih QRIS akan melihat gambar QRIS a.n. ${accountName} dan total harga yang harus dibayar, lalu tinggal scan dan kirim bukti pembayaran.`
+            : `Metode ${label} aktif. Pembeli yang memilih ${label} akan melihat tujuan ${paymentDestinationText({ method: args.method, accountName, accountNumber, bankName })}.`
+          : `Metode ${label} disimpan dan dinonaktifkan. Metode ini tidak tampil saat checkout.`,
       );
     },
   }),
@@ -2359,7 +2844,7 @@ export const Actions = {
         .int()
         .min(10000, "Isi saldo minimal Rp10.000")
         .max(100000000, "Isi saldo maksimal Rp100.000.000"),
-      method: z.enum(["dana", "ovo", "gopay", "bank"]),
+      method: z.enum(["dana", "ovo", "gopay", "bank", "qris"]),
       proof: z
         .string()
         .trim()
@@ -2371,6 +2856,12 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const user = await authUser(db, args.token);
       if (!user) return fail("Sesi berakhir. Silakan masuk lagi.");
+      const destination = await usablePaymentMethod(db, args.method);
+      if (!destination) {
+        return fail(
+          `Metode ${PAYMENT_METHOD_LABELS[args.method]} belum aktif. Pilih metode pembayaran lain atau hubungi admin lewat Support.`,
+        );
+      }
       const pending = await db
         .select()
         .from(schema.advertiserTopups)
@@ -2387,6 +2878,10 @@ export const Actions = {
         userId: user.id,
         amount: args.amount,
         method: args.method,
+        accountName: destination.accountName,
+        accountNumber: destination.accountNumber,
+        bankName: destination.bankName,
+        qrImage: destination.qrImage,
         proof: args.proof,
         status: "pending",
         createdAt: Date.now(),
@@ -2415,7 +2910,7 @@ export const Actions = {
         .int()
         .min(1, "Jumlah minimal 1")
         .max(1000000, "Jumlah maksimal 1.000.000"),
-      paymentChoice: z.enum(["transfer", "balance"]),
+      paymentChoice: z.enum(["dana", "gopay", "ovo", "bank", "qris", "balance"]),
     }),
     response: resultOut,
     async handler(ctx, args) {
@@ -2483,6 +2978,18 @@ export const Actions = {
         );
       }
       const payFromBalance = args.paymentChoice === "balance";
+      // Transfer destination comes only from the admin-saved payment
+      // method; the buyer never types an account number. The account
+      // shown at checkout is snapshotted onto the order below.
+      const destination =
+        args.paymentChoice === "balance"
+          ? null
+          : await usablePaymentMethod(db, args.paymentChoice);
+      if (!payFromBalance && !destination) {
+        return fail(
+          `Metode ${PAYMENT_METHOD_LABELS[args.paymentChoice as PaymentMethodKey]} belum aktif. Pilih metode pembayaran lain atau bayar dari saldo pengiklan.`,
+        );
+      }
       if (payFromBalance) {
         if (totalPrice > user.advertiserBalance) {
           return fail(
@@ -2549,7 +3056,11 @@ export const Actions = {
             pricePer1000: service.pricePer1000,
             totalPrice,
             status: payFromBalance ? "payment_success" : "awaiting_payment",
-            paymentMethod: payFromBalance ? "balance" : null,
+            paymentMethod: payFromBalance ? "balance" : args.paymentChoice,
+            paymentAccountName: destination?.accountName ?? "",
+            paymentAccountNumber: destination?.accountNumber ?? "",
+            paymentBankName: destination?.bankName ?? "",
+            paymentQrImage: destination?.qrImage ?? "",
             paymentProof: payFromBalance ? "Saldo pengiklan" : "",
             paymentSubmittedAt: payFromBalance ? now : null,
             paymentVerifiedAt: payFromBalance ? now : null,
@@ -2591,7 +3102,7 @@ export const Actions = {
           user.id,
           payFromBalance
             ? "Checkout dibayar dari saldo pengiklan"
-            : "Checkout dibuat, menunggu pembayaran transfer manual",
+            : `Checkout dibuat, menunggu pembayaran ${destination ? paymentDestinationText(destination) : ""} sebesar Rp${totalPrice.toLocaleString("id-ID")}`,
         );
       } catch {
         if (payFromBalance) {
@@ -2613,13 +3124,13 @@ export const Actions = {
         payFromBalance ? "Pembayaran berhasil" : "Pesanan dibuat",
         payFromBalance
           ? `Pesanan ${orderCode} (${service.name} × ${args.quantity.toLocaleString("id-ID")}) dibayar dari saldo pengiklan dan menunggu diproses admin.`
-          : `Pesanan ${orderCode} (${service.name} × ${args.quantity.toLocaleString("id-ID")}) menunggu pembayaran Rp${totalPrice.toLocaleString("id-ID")}. Transfer lalu kirim bukti pembayaran di halaman Kampanye.`,
+          : `Pesanan ${orderCode} (${service.name} × ${args.quantity.toLocaleString("id-ID")}) menunggu pembayaran Rp${totalPrice.toLocaleString("id-ID")} ke ${destination ? paymentDestinationText(destination) : ""}. Bayar lalu kirim bukti pembayaran di halaman Kampanye.`,
       );
       ctx.invalidateQueries();
       return ok(
         payFromBalance
           ? `Pesanan ${orderCode} berhasil dibuat dan dibayar dari saldo pengiklan. Status: Pembayaran Berhasil, menunggu diproses admin.`
-          : `Pesanan ${orderCode} berhasil dibuat. Status: Menunggu Pembayaran. Transfer Rp${totalPrice.toLocaleString("id-ID")} lalu kirim bukti pembayaran pada pesananmu di bawah.`,
+          : `Pesanan ${orderCode} berhasil dibuat. Status: Menunggu Pembayaran. Bayar Rp${totalPrice.toLocaleString("id-ID")} ke ${destination ? paymentDestinationText(destination) : ""} lalu kirim bukti pembayaran pada pesananmu di bawah.`,
       );
     },
   }),
@@ -2630,7 +3141,7 @@ export const Actions = {
     request: z.object({
       token: z.string().max(200),
       orderId: z.number().int().positive(),
-      method: z.enum(["dana", "ovo", "gopay", "bank"]),
+      method: z.enum(["dana", "ovo", "gopay", "bank", "qris"]),
       proof: z
         .string()
         .trim()
@@ -2654,6 +3165,62 @@ export const Actions = {
           `Pesanan ini berstatus ${ORDER_STATUS_LABELS[order.status] ?? order.status}, bukti pembayaran tidak bisa dikirim.`,
         );
       }
+      // The destination shown at checkout is fixed for this order: proof
+      // must use that method, even if admin later edits/deactivates it.
+      // Legacy orders without a snapshot pick a currently active method
+      // here and snapshot it now.
+      let snapshot = {
+        accountName: order.paymentAccountName,
+        accountNumber: order.paymentAccountNumber,
+        bankName: order.paymentBankName,
+        qrImage: order.paymentQrImage,
+      };
+      // A snapshot is complete only when it carries the full destination
+      // the buyer was shown: owner name plus the QR image for QRIS, or
+      // owner name plus account number (and bank name for bank) otherwise.
+      // An incomplete snapshot falls back to the currently configured
+      // method below; if that is unconfigured too, proof is rejected —
+      // never accepted with nowhere for the buyer to have transferred.
+      const snapshotComplete =
+        snapshot.accountName.trim().length > 0 &&
+        (args.method === "qris"
+          ? Boolean(snapshot.qrImage)
+          : snapshot.accountNumber.trim().length > 0 &&
+            (args.method !== "bank" || snapshot.bankName.trim().length > 0));
+      if (order.paymentMethod && order.paymentMethod !== "balance") {
+        if (args.method !== order.paymentMethod) {
+          return fail(
+            `Pesanan ini memakai metode ${PAYMENT_METHOD_LABELS[order.paymentMethod as PaymentMethodKey] ?? order.paymentMethod.toUpperCase()}. Kirim bukti pembayaran untuk metode tersebut.`,
+          );
+        }
+        if (!snapshotComplete) {
+          const destination = await usablePaymentMethod(db, args.method);
+          if (!destination) {
+            return fail(
+              `Metode ${PAYMENT_METHOD_LABELS[args.method]} belum aktif. Hubungi admin lewat Support.`,
+            );
+          }
+          snapshot = {
+            accountName: destination.accountName,
+            accountNumber: destination.accountNumber,
+            bankName: destination.bankName,
+            qrImage: destination.qrImage,
+          };
+        }
+      } else {
+        const destination = await usablePaymentMethod(db, args.method);
+        if (!destination) {
+          return fail(
+            `Metode ${PAYMENT_METHOD_LABELS[args.method]} belum aktif. Pilih metode pembayaran lain.`,
+          );
+        }
+        snapshot = {
+          accountName: destination.accountName,
+          accountNumber: destination.accountNumber,
+          bankName: destination.bankName,
+          qrImage: destination.qrImage,
+        };
+      }
       const now = Date.now();
       // Conditional transition: only an unpaid order can enter verification.
       const transitioned = await db
@@ -2661,6 +3228,10 @@ export const Actions = {
         .set({
           status: "awaiting_verification",
           paymentMethod: args.method,
+          paymentAccountName: snapshot.accountName,
+          paymentAccountNumber: snapshot.accountNumber,
+          paymentBankName: snapshot.bankName,
+          paymentQrImage: snapshot.qrImage,
           paymentProof: args.proof,
           paymentSubmittedAt: now,
           updatedAt: now,
@@ -2697,7 +3268,7 @@ export const Actions = {
         "awaiting_payment",
         "awaiting_verification",
         user.id,
-        `Bukti transfer via ${args.method.toUpperCase()} dikirim`,
+        `Bukti pembayaran via ${args.method.toUpperCase()} dikirim`,
       );
       const admins = await db
         .select()
@@ -2709,7 +3280,7 @@ export const Actions = {
           db,
           admin.id,
           "Pembayaran pesanan menunggu verifikasi",
-          `Pesanan ${order.orderCode} (${order.serviceName}) Rp${order.totalPrice.toLocaleString("id-ID")} via ${args.method.toUpperCase()} menunggu verifikasi pembayaran.`,
+          `Pesanan ${order.orderCode} (${order.serviceName}) Rp${order.totalPrice.toLocaleString("id-ID")} via ${paymentDestinationText({ method: args.method, ...snapshot })} menunggu verifikasi pembayaran.`,
         );
       }
       await notify(
@@ -3400,19 +3971,60 @@ export const Actions = {
   }),
 
   adminCloseTicket: defineAction({
-    description: "Admin: marks a support ticket as answered/closed.",
+    description: "Admin: closes a support ticket so no further replies can be added.",
     request: z.object({ token: z.string().max(200), ticketId: z.number().int().positive() }),
     response: resultOut,
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const admin = await authUser(db, args.token);
       if (!admin || admin.role !== "admin") return fail("Hanya admin yang bisa menutup tiket.");
+      const rows = await db
+        .select()
+        .from(schema.tickets)
+        .where(eq(schema.tickets.id, args.ticketId))
+        .limit(1);
+      const ticket = rows[0];
+      if (!ticket) return fail("Tiket tidak ditemukan.");
+      if (ticket.status === "closed") return fail("Tiket ini sudah ditutup.");
       await db
         .update(schema.tickets)
-        .set({ status: "answered" })
+        .set({ status: "closed", updatedAt: Date.now() })
+        .where(eq(schema.tickets.id, args.ticketId));
+      if (ticket.userId !== null && ticket.userId !== admin.id) {
+        await notify(
+          db,
+          ticket.userId,
+          "Tiket dukungan ditutup",
+          `Tiket “${ticket.subject}” ditutup admin. Buat tiket baru bila masih perlu bantuan.`,
+        );
+      }
+      ctx.invalidateQueries();
+      return ok("Tiket ditutup.");
+    },
+  }),
+
+  adminReopenTicket: defineAction({
+    description: "Admin: reopens a closed support ticket so the conversation can continue.",
+    request: z.object({ token: z.string().max(200), ticketId: z.number().int().positive() }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await authUser(db, args.token);
+      if (!admin || admin.role !== "admin") return fail("Hanya admin yang bisa membuka tiket.");
+      const rows = await db
+        .select()
+        .from(schema.tickets)
+        .where(eq(schema.tickets.id, args.ticketId))
+        .limit(1);
+      const ticket = rows[0];
+      if (!ticket) return fail("Tiket tidak ditemukan.");
+      if (ticket.status !== "closed") return fail("Tiket ini belum ditutup.");
+      await db
+        .update(schema.tickets)
+        .set({ status: "open", updatedAt: Date.now() })
         .where(eq(schema.tickets.id, args.ticketId));
       ctx.invalidateQueries();
-      return ok("Tiket ditandai sudah dibalas.");
+      return ok("Tiket dibuka kembali.");
     },
   }),
 } satisfies ActionsModule;

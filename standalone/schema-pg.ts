@@ -106,11 +106,29 @@ export const tickets = pgTable("tickets", {
   userId: integer("user_id"),
   name: text("name").notNull(),
   email: text("email").notNull(),
+  category: text("category", {
+    enum: ["akun", "tugas", "saldo", "pengiklan", "pembayaran", "lainnya"],
+  })
+    .notNull()
+    .default("lainnya"),
   subject: text("subject").notNull(),
   message: text("message").notNull(),
   status: text("status", { enum: ["open", "answered", "closed"] })
     .notNull()
     .default("open"),
+  createdAt: epochMs("created_at").notNull(),
+  updatedAt: epochMs("updated_at").notNull().default(0),
+});
+
+export const ticketMessages = pgTable("ticket_messages", {
+  id: serial("id").primaryKey(),
+  ticketId: integer("ticket_id").notNull(),
+  senderUserId: integer("sender_user_id"),
+  senderRole: text("sender_role", { enum: ["user", "admin"] })
+    .notNull()
+    .default("user"),
+  senderName: text("sender_name").notNull().default(""),
+  body: text("body").notNull(),
   createdAt: epochMs("created_at").notNull(),
 });
 
@@ -119,6 +137,10 @@ export const settings = pgTable("settings", {
   minWithdraw: money("min_withdraw").notNull().default(10000),
   publicBaseUrl: text("public_base_url").notNull().default(""),
   supportEmail: text("support_email").notNull().default(""),
+  supportTelegramUrl: text("support_telegram_url")
+    .notNull()
+    .default("https://t.me/socialboostind"),
+  supportTelegramSeeded: integer("support_telegram_seeded").notNull().default(0),
   topupInstructions: text("topup_instructions").notNull().default(""),
   servicesSeeded: integer("services_seeded").notNull().default(0),
 });
@@ -153,7 +175,11 @@ export const advertiserTopups = pgTable("advertiser_topups", {
   id: serial("id").primaryKey(),
   userId: integer("user_id").notNull(),
   amount: money("amount").notNull(),
-  method: text("method", { enum: ["dana", "ovo", "gopay", "bank"] }).notNull(),
+  method: text("method", { enum: ["dana", "ovo", "gopay", "bank", "qris"] }).notNull(),
+  accountName: text("account_name").notNull().default(""),
+  accountNumber: text("account_number").notNull().default(""),
+  bankName: text("bank_name").notNull().default(""),
+  qrImage: text("qr_image").notNull().default(""),
   proof: text("proof").notNull(),
   status: text("status", { enum: ["pending", "approved", "rejected"] })
     .notNull()
@@ -227,8 +253,12 @@ export const orders = pgTable("orders", {
     .notNull()
     .default("awaiting_payment"),
   paymentMethod: text("payment_method", {
-    enum: ["dana", "ovo", "gopay", "bank", "balance"],
+    enum: ["dana", "ovo", "gopay", "bank", "qris", "balance"],
   }),
+  paymentAccountName: text("payment_account_name").notNull().default(""),
+  paymentAccountNumber: text("payment_account_number").notNull().default(""),
+  paymentBankName: text("payment_bank_name").notNull().default(""),
+  paymentQrImage: text("payment_qr_image").notNull().default(""),
   paymentProof: text("payment_proof").notNull().default(""),
   paymentSubmittedAt: epochMs("payment_submitted_at"),
   paymentVerifiedAt: epochMs("payment_verified_at"),
@@ -256,7 +286,7 @@ export const orderPayments = pgTable("order_payments", {
   id: serial("id").primaryKey(),
   orderId: integer("order_id").notNull(),
   userId: integer("user_id").notNull(),
-  method: text("method", { enum: ["dana", "ovo", "gopay", "bank", "balance"] }).notNull(),
+  method: text("method", { enum: ["dana", "ovo", "gopay", "bank", "qris", "balance"] }).notNull(),
   amount: money("amount").notNull(),
   proof: text("proof").notNull().default(""),
   status: text("status", { enum: ["pending", "verified", "rejected"] })
@@ -278,4 +308,16 @@ export const orderStatusHistory = pgTable("order_status_history", {
   actorUserId: integer("actor_user_id"),
   note: text("note").notNull().default(""),
   createdAt: epochMs("created_at").notNull(),
+});
+
+// Admin payment accounts buyers transfer to (manual payment, no gateway).
+// Mirrors server/src/schema.ts; rows exist only once admin saves a method.
+export const paymentMethods = pgTable("payment_methods", {
+  method: text("method", { enum: ["dana", "gopay", "ovo", "bank", "qris"] }).primaryKey(),
+  accountName: text("account_name").notNull().default(""),
+  accountNumber: text("account_number").notNull().default(""),
+  bankName: text("bank_name").notNull().default(""),
+  qrImage: text("qr_image").notNull().default(""),
+  active: integer("active").notNull().default(0),
+  updatedAt: epochMs("updated_at").notNull(),
 });

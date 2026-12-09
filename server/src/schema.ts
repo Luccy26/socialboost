@@ -101,11 +101,34 @@ export const tickets = sqliteTable("tickets", {
   userId: integer("user_id"),
   name: text("name").notNull(),
   email: text("email").notNull(),
+  category: text("category", {
+    enum: ["akun", "tugas", "saldo", "pengiklan", "pembayaran", "lainnya"],
+  })
+    .notNull()
+    .default("lainnya"),
   subject: text("subject").notNull(),
+  // The opening message. Follow-up replies live in ticket_messages so the
+  // whole conversation (including tickets created before replies existed)
+  // can be rendered in order.
   message: text("message").notNull(),
   status: text("status", { enum: ["open", "answered", "closed"] })
     .notNull()
     .default("open"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull().default(0),
+});
+
+// One follow-up message in a support ticket conversation, from either the
+// ticket owner or an admin. sender_name is snapshotted for display.
+export const ticketMessages = sqliteTable("ticket_messages", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ticketId: integer("ticket_id").notNull(),
+  senderUserId: integer("sender_user_id"),
+  senderRole: text("sender_role", { enum: ["user", "admin"] })
+    .notNull()
+    .default("user"),
+  senderName: text("sender_name").notNull().default(""),
+  body: text("body").notNull(),
   createdAt: integer("created_at").notNull(),
 });
 
@@ -118,6 +141,18 @@ export const settings = sqliteTable("settings", {
   publicBaseUrl: text("public_base_url").notNull().default(""),
   // Support contact email shown on Support page/footer only when admin fills it.
   supportEmail: text("support_email").notNull().default(""),
+  // Official SocialBoost Telegram support link (canonical https://t.me/…
+  // URL normalized server-side from the admin's link/username). Defaults
+  // to the owner's official link https://t.me/socialboostind (provided by
+  // the owner), so the "Chat Telegram" button shows out of the box; admin
+  // can change or clear it in Panel Admin at any time.
+  supportTelegramUrl: text("support_telegram_url")
+    .notNull()
+    .default("https://t.me/socialboostind"),
+  // Set once the default Telegram link above has been applied to an
+  // existing settings row (migration / standalone startup), so an admin
+  // who later clears the link does not get it refilled on restart.
+  supportTelegramSeeded: integer("support_telegram_seeded").notNull().default(0),
   // Manual payment/top-up instructions (transfer destination) written by
   // admin; empty = admin has not published a destination yet.
   topupInstructions: text("topup_instructions").notNull().default(""),
@@ -158,7 +193,15 @@ export const advertiserTopups = sqliteTable("advertiser_topups", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   userId: integer("user_id").notNull(),
   amount: integer("amount").notNull(),
-  method: text("method", { enum: ["dana", "ovo", "gopay", "bank"] }).notNull(),
+  method: text("method", { enum: ["dana", "ovo", "gopay", "bank", "qris"] }).notNull(),
+  // Snapshot of the admin payment account shown to the buyer at request
+  // time, so later admin edits never rewrite where this top-up was sent.
+  accountName: text("account_name").notNull().default(""),
+  accountNumber: text("account_number").notNull().default(""),
+  bankName: text("bank_name").notNull().default(""),
+  // QRIS image snapshot: "default" = bundled QRIS image, data URL = admin's
+  // replacement image, "" = not a QRIS top-up.
+  qrImage: text("qr_image").notNull().default(""),
   proof: text("proof").notNull(),
   status: text("status", { enum: ["pending", "approved", "rejected"] })
     .notNull()
@@ -240,8 +283,17 @@ export const orders = sqliteTable("orders", {
     .notNull()
     .default("awaiting_payment"),
   paymentMethod: text("payment_method", {
-    enum: ["dana", "ovo", "gopay", "bank", "balance"],
+    enum: ["dana", "ovo", "gopay", "bank", "qris", "balance"],
   }),
+  // Snapshot of the admin payment account displayed for this order's
+  // chosen method at checkout, so admin verifies the proof against the
+  // exact destination the buyer was shown even if settings change later.
+  paymentAccountName: text("payment_account_name").notNull().default(""),
+  paymentAccountNumber: text("payment_account_number").notNull().default(""),
+  paymentBankName: text("payment_bank_name").notNull().default(""),
+  // QRIS image snapshot shown at checkout: "default" = bundled QRIS image,
+  // data URL = admin's replacement image, "" = not a QRIS order.
+  paymentQrImage: text("payment_qr_image").notNull().default(""),
   paymentProof: text("payment_proof").notNull().default(""),
   paymentSubmittedAt: integer("payment_submitted_at"),
   paymentVerifiedAt: integer("payment_verified_at"),
@@ -272,7 +324,7 @@ export const orderPayments = sqliteTable("order_payments", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   orderId: integer("order_id").notNull(),
   userId: integer("user_id").notNull(),
-  method: text("method", { enum: ["dana", "ovo", "gopay", "bank", "balance"] }).notNull(),
+  method: text("method", { enum: ["dana", "ovo", "gopay", "bank", "qris", "balance"] }).notNull(),
   amount: integer("amount").notNull(),
   proof: text("proof").notNull().default(""),
   status: text("status", { enum: ["pending", "verified", "rejected"] })
@@ -295,4 +347,22 @@ export const orderStatusHistory = sqliteTable("order_status_history", {
   actorUserId: integer("actor_user_id"),
   note: text("note").notNull().default(""),
   createdAt: integer("created_at").notNull(),
+});
+
+// Admin payment accounts buyers transfer to (manual payment, no gateway).
+// One row per method, created only when admin saves it; a method is shown
+// at checkout only when active with a complete name/number (plus bank
+// name for bank). No account numbers are seeded or invented. QRIS is the
+// exception: with no row it defaults to the owner's bundled QRIS image
+// (ULTRAMANSHOP, client/src/assets/qris-ultramanshop.png) and active;
+// saving a row lets admin deactivate it, rename the owner, or replace the
+// image (qr_image holds the replacement as a data URL; "" = bundled image).
+export const paymentMethods = sqliteTable("payment_methods", {
+  method: text("method", { enum: ["dana", "gopay", "ovo", "bank", "qris"] }).primaryKey(),
+  accountName: text("account_name").notNull().default(""),
+  accountNumber: text("account_number").notNull().default(""),
+  bankName: text("bank_name").notNull().default(""),
+  qrImage: text("qr_image").notNull().default(""),
+  active: integer("active").notNull().default(0),
+  updatedAt: integer("updated_at").notNull(),
 });

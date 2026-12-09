@@ -36,7 +36,7 @@ COPY . .
 #   client/ and server/ (the production build does not typecheck, so
 #   either copy is fine).
 RUN set -eu; \
-  mkdir -p client/src server/src standalone drizzle/meta; \
+  mkdir -p client/src/assets server/src standalone drizzle/meta; \
   cp_flat() { \
     if [ -f "$1" ] && [ ! -f "$2" ]; then \
       cp "$1" "$2"; echo "flat layout: $1 -> $2"; \
@@ -47,6 +47,7 @@ RUN set -eu; \
   cp_flat main.tsx client/src/main.tsx; \
   cp_flat theme.css client/src/theme.css; \
   cp_flat globals.d.ts client/src/globals.d.ts; \
+  cp_flat qris-ultramanshop.png client/src/assets/qris-ultramanshop.png; \
   cp_flat index.html client/index.html; \
   cp_flat build.mjs client/build.mjs; \
   cp_flat actions.ts server/src/actions.ts; \

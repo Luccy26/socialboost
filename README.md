@@ -7,13 +7,17 @@ mengundang teman melalui referral, dan mengajukan withdraw ke DANA, OVO,
 GoPay, atau bank. Pengguna juga dapat beralih ke sisi **Pengiklan** dan
 memesan layanan Instagram, TikTok, YouTube, dan Telegram secara manual:
 pilih layanan, masukkan link target, tentukan jumlah, harga dihitung
-otomatis, lalu checkout. Pembayaran transfer manual (DANA/OVO/GoPay/bank)
+otomatis, lalu checkout. Pembayaran manual (DANA/OVO/GoPay/bank/QRIS)
 atau saldo pengiklan diverifikasi admin sebelum pesanan diproses, dengan
 status Menunggu Pembayaran, Menunggu Verifikasi, Pembayaran Berhasil,
 Sedang Diproses, Selesai, Gagal, dan Refund. Belum ada integrasi Provider
 API; struktur database (`services`, `orders`, `order_payments`,
 `order_status_history`, kolom `provider_*`) disiapkan agar integrasi itu
-bisa ditambahkan nanti tanpa membangun ulang website.
+bisa ditambahkan nanti tanpa membangun ulang website. Halaman **Dukungan**
+berisi tiket percakapan pengguna ↔ admin (judul, kategori, status Terbuka /
+Dijawab / Ditutup, balasan dua arah), tautan Panduan, Tanya Jawab (FAQ),
+dan Aturan, serta tombol **Chat Telegram** ke Telegram resmi SocialBoost
+bila admin sudah mengisi link/username-nya di Panel Admin.
 
 Paket kode ini disiapkan untuk repository GitHub **Luccy26/socialboost**
 dan deployment ke **Railway**. Situs live saat ini:
@@ -110,12 +114,22 @@ Penting agar data yang sudah ada tidak hilang:
 
 Setelah deploy ulang selesai (status Active / Deployment successful), buka
 situsnya dan login dengan akun admin yang sudah ada. Di Panel Admin, email
-support dapat diisi pada pengaturan; alamat itu tampil di halaman Support,
-footer, dan halaman legal setelah diisi. Untuk fitur Pengiklan, isi juga
-**petunjuk pembayaran manual** (tujuan transfer) di Panel Admin agar
-pembeli tahu ke mana harus transfer, dan atur layanan serta harga per
-1.000 tiap layanan bila perlu (Panel Admin → Layanan & harga). Pesanan
-masuk dikelola di Panel Admin → Kelola pesanan.
+support dapat diisi pada pengaturan; alamat itu tampil di halaman Dukungan,
+footer, dan halaman legal setelah diisi. Isi juga **Telegram dukungan
+resmi** sudah terisi secara bawaan dengan link resmi
+`https://t.me/socialboostind`, jadi tombol **Chat Telegram** langsung tampil
+di halaman Dukungan; admin bisa mengganti username/link-nya kapan saja.
+Tiket pengguna dikelola di Panel Admin → Tiket Dukungan: buka tiket untuk
+melihat percakapan, membalas, menutup, atau membuka kembali tiket. Untuk fitur Pengiklan, isi
+**Metode Pembayaran** di Panel Admin (nama pemilik, nomor akun/HP/rekening,
+nama bank untuk Bank, lalu aktifkan) agar nomor tujuan tampil otomatis saat
+pembeli memilih DANA, GoPay, OVO, atau Bank saat checkout. QRIS sudah terisi
+gambar QRIS pemilik (ULTRAMANSHOP) dan aktif secara bawaan — pembeli yang
+memilih QRIS langsung melihat gambar QRIS, nama pemilik, dan total harga,
+lalu tinggal scan dan kirim bukti pembayaran; admin bisa mengganti gambar
+QRIS atau menonaktifkannya kapan saja di Metode Pembayaran. Atur layanan
+serta harga per 1.000 tiap layanan bila perlu (Panel Admin → Layanan &
+harga). Pesanan masuk dikelola di Panel Admin → Kelola pesanan.
 
 Panduan deployment dari nol (project baru) ada di
 [`DEPLOYMENT.md`](DEPLOYMENT.md).

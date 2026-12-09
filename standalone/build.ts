@@ -178,6 +178,27 @@ for (const ref of assetRefs) {
   }
 }
 const assetFiles = await readdir(join(clientOut, "assets"));
+// Bundled image imports (the default QRIS image) are emitted into assets/
+// but referenced from the JS bundle as "./<file>", relative to the JS file.
+// As an <img> src that resolves against the page URL and 404s; rewrite to
+// the absolute /assets/ path the standalone server serves.
+const mediaFiles = assetFiles.filter((name) => /\.(png|jpe?g|webp|gif|svg)$/.test(name));
+if (!mediaFiles.some((name) => name.startsWith("qris-ultramanshop-"))) {
+  throw new Error(
+    "Gambar QRIS bawaan (qris-ultramanshop) tidak ada di hasil build client. " +
+      "Periksa client/src/assets/qris-ultramanshop.png; build dihentikan agar QRIS tidak rusak saat deploy.",
+  );
+}
+for (const name of assetFiles.filter((file) => file.endsWith(".js"))) {
+  const jsPath = join(clientOut, "assets", name);
+  let jsText = await readFile(jsPath, "utf8");
+  let rewritten = jsText;
+  for (const media of mediaFiles) {
+    rewritten = rewritten.replaceAll(`"./${media}"`, `"/assets/${media}"`);
+    rewritten = rewritten.replaceAll(`'./${media}'`, `'/assets/${media}'`);
+  }
+  if (rewritten !== jsText) await writeFile(jsPath, rewritten);
+}
 const cssFiles = assetFiles.filter((name) => name.endsWith(".css"));
 let cssText = "";
 let cssBytes = 0;

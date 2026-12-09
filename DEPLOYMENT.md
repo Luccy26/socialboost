@@ -43,7 +43,11 @@ tidak memerlukan kartu kredit; Render ternyata meminta verifikasi kartu
    akun yang sudah terdaftar tidak terverifikasi lagi.
 5. Setelah live, login dengan akun admin yang sudah ada. Email support
    dapat diisi di Panel Admin (pengaturan) dan akan tampil di halaman
-   Support, footer, dan halaman legal.
+   Dukungan, footer, dan halaman legal. Isi **Telegram dukungan resmi**
+   sudah terisi secara bawaan dengan link resmi
+   `https://t.me/socialboostind`, jadi tombol **Chat Telegram** langsung
+   tampil di halaman Dukungan; admin bisa menggantinya kapan saja.
+   Tiket pengguna dikelola di Panel Admin → Tiket Dukungan.
 
 Bagian-bagian di bawah ini adalah panduan deployment dari nol dan batasan
 layanan, untuk referensi bila suatu saat perlu membuat project baru.
@@ -67,9 +71,17 @@ layanan, untuk referensi bila suatu saat perlu membuat project baru.
   di UI): kelola tugas/reward, verifikasi bukti, withdraw, pengguna
   (role/suspend), transaksi, statistik, pengaturan, checklist kesiapan
   publik.
+- Dukungan: pengguna login membuat tiket (judul, kategori, pesan), melihat
+  daftar tiket berstatus Terbuka/Dijawab/Ditutup, membuka percakapan, dan
+  membalas; admin melihat semua tiket, membalas, menutup, dan membuka
+  kembali tiket. Tamu tetap bisa mengirim formulir satu arah (mis. reset
+  kata sandi). Halaman Dukungan menautkan Panduan, Tanya Jawab (FAQ), dan
+  Aturan, plus tombol Chat Telegram ke Telegram resmi SocialBoost yang
+  link/username-nya diatur admin (kosong secara bawaan, tombol tersembunyi
+  sampai diisi; hanya link t.me yang diterima server).
 - Pengiklan (sistem pemesanan manual): pembeli memesan layanan Instagram,
   TikTok, YouTube, Telegram (link target + jumlah, harga otomatis per
-  1.000), checkout, lalu membayar transfer manual (DANA/OVO/GoPay/bank)
+  1.000), checkout, lalu membayar manual (DANA/OVO/GoPay/bank/QRIS)
   atau saldo pengiklan. Admin memverifikasi pembayaran, mengubah status
   pesanan (Menunggu Pembayaran, Menunggu Verifikasi, Pembayaran Berhasil,
   Sedang Diproses, Selesai, Gagal, Refund), refund manual, serta menambah/
@@ -153,8 +165,13 @@ Langkah yang harus dilakukan pemilik akun:
    pendaftar pertama menjadi admin. Lakukan sebelum membagikan link ke
    siapa pun.
 8. Di Panel Admin: isi tautan tujuan (`targetUrl`) tugas yang aktif atau
-   buat tugas asli, periksa minimum withdraw, dan pastikan link referral
-   di halaman Referral sudah berbentuk URL publik.
+   buat tugas asli, periksa minimum withdraw, isi **Metode Pembayaran**
+   (nama pemilik + nomor DANA/GoPay/OVO/rekening bank, lalu aktifkan) agar
+   nomor tujuan tampil otomatis saat pembeli checkout. QRIS sudah terisi
+   gambar QRIS pemilik (ULTRAMANSHOP) dan aktif secara bawaan; admin bisa
+   mengganti gambarnya atau menonaktifkannya di Metode Pembayaran.
+   Pastikan link
+   referral di halaman Referral sudah berbentuk URL publik.
 9. Setiap `git push` ke branch utama akan auto-deploy ulang.
 
 Batasan yang wajib diketahui sebelum mengundang pengguna:
@@ -211,8 +228,11 @@ Langkah yang harus dilakukan pemilik akun:
    pendaftar pertama menjadi admin. Lakukan sebelum membagikan link ke
    siapa pun.
 6. Di Panel Admin: isi tautan tujuan (`targetUrl`) tugas yang aktif atau
-   buat tugas asli, periksa minimum withdraw, dan pastikan link referral
-   di halaman Referral sudah berbentuk URL publik.
+   buat tugas asli, periksa minimum withdraw, isi Metode Pembayaran
+   (DANA/GoPay/OVO/Bank; QRIS ULTRAMANSHOP sudah aktif bawaan) agar nomor
+   tujuan / gambar QRIS tampil otomatis saat checkout,
+   dan pastikan link referral di halaman Referral sudah berbentuk URL
+   publik.
 7. Setiap `git push` ke branch utama akan auto-deploy ulang
    (`autoDeploy: true`).
 
