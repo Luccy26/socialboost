@@ -17,6 +17,7 @@ export const users = pgTable("users", {
   referralCode: text("referral_code").notNull().unique(),
   referredBy: integer("referred_by"),
   balance: money("balance").notNull().default(0),
+  advertiserBalance: money("advertiser_balance").notNull().default(0),
   totalEarned: money("total_earned").notNull().default(0),
   xp: integer("xp").notNull().default(0),
   status: text("status", { enum: ["active", "suspended"] }).notNull().default("active"),
@@ -35,7 +36,7 @@ export const sessions = pgTable("sessions", {
 export const tasks = pgTable("tasks", {
   id: serial("id").primaryKey(),
   platform: text("platform", {
-    enum: ["instagram", "tiktok", "youtube", "telegram"],
+    enum: ["instagram", "tiktok", "youtube", "telegram", "website"],
   }).notNull(),
   title: text("title").notNull(),
   description: text("description").notNull(),
@@ -45,6 +46,7 @@ export const tasks = pgTable("tasks", {
   proofHint: text("proof_hint").notNull().default(""),
   active: integer("active").notNull().default(1),
   popular: integer("popular").notNull().default(0),
+  campaignId: integer("campaign_id"),
   createdAt: epochMs("created_at").notNull(),
 });
 
@@ -117,4 +119,163 @@ export const settings = pgTable("settings", {
   minWithdraw: money("min_withdraw").notNull().default(10000),
   publicBaseUrl: text("public_base_url").notNull().default(""),
   supportEmail: text("support_email").notNull().default(""),
+  topupInstructions: text("topup_instructions").notNull().default(""),
+  servicesSeeded: integer("services_seeded").notNull().default(0),
+});
+
+export const campaignServices = pgTable("campaign_services", {
+  serviceKey: text("service_key").primaryKey(),
+  pricePer1000: money("price_per_1000").notNull(),
+  updatedAt: epochMs("updated_at").notNull(),
+});
+
+export const campaigns = pgTable("campaigns", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull(),
+  serviceKey: text("service_key").notNull(),
+  platform: text("platform").notNull(),
+  targetUrl: text("target_url").notNull(),
+  quantity: integer("quantity").notNull(),
+  fulfilled: integer("fulfilled").notNull().default(0),
+  pricePer1000: money("price_per_1000").notNull(),
+  unitPrice: money("unit_price").notNull(),
+  rewardPerUnit: money("reward_per_unit").notNull(),
+  totalCost: money("total_cost").notNull(),
+  refundedAmount: money("refunded_amount").notNull().default(0),
+  status: text("status", { enum: ["active", "completed", "cancelled"] })
+    .notNull()
+    .default("active"),
+  createdAt: epochMs("created_at").notNull(),
+  finishedAt: epochMs("finished_at"),
+});
+
+export const advertiserTopups = pgTable("advertiser_topups", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull(),
+  amount: money("amount").notNull(),
+  method: text("method", { enum: ["dana", "ovo", "gopay", "bank"] }).notNull(),
+  proof: text("proof").notNull(),
+  status: text("status", { enum: ["pending", "approved", "rejected"] })
+    .notNull()
+    .default("pending"),
+  createdAt: epochMs("created_at").notNull(),
+  reviewedAt: epochMs("reviewed_at"),
+});
+
+export const advertiserTransactions = pgTable("advertiser_transactions", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull(),
+  type: text("type", {
+    enum: ["top_up", "campaign_charge", "campaign_refund", "order_charge", "order_refund"],
+  }).notNull(),
+  amount: money("amount").notNull(),
+  description: text("description").notNull(),
+  campaignId: integer("campaign_id"),
+  orderId: integer("order_id"),
+  createdAt: epochMs("created_at").notNull(),
+});
+
+// Manual-order services/orders/payments/history. Mirrors server/src/schema.ts;
+// provider_* columns stay null while fulfillment is manual.
+export const services = pgTable("services", {
+  id: serial("id").primaryKey(),
+  slug: text("slug").notNull().unique(),
+  platform: text("platform", {
+    enum: ["instagram", "tiktok", "youtube", "telegram"],
+  }).notNull(),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  pricePer1000: money("price_per_1000").notNull(),
+  minQuantity: integer("min_quantity").notNull().default(10),
+  maxQuantity: integer("max_quantity").notNull().default(100000),
+  targetHint: text("target_hint").notNull().default(""),
+  active: integer("active").notNull().default(1),
+  sortOrder: integer("sort_order").notNull().default(0),
+  fulfillmentType: text("fulfillment_type", { enum: ["manual", "provider"] })
+    .notNull()
+    .default("manual"),
+  providerId: text("provider_id"),
+  providerServiceId: text("provider_service_id"),
+  providerPricePer1000: money("provider_price_per_1000"),
+  createdAt: epochMs("created_at").notNull(),
+  updatedAt: epochMs("updated_at").notNull(),
+});
+
+export const orders = pgTable("orders", {
+  id: serial("id").primaryKey(),
+  orderCode: text("order_code").notNull().unique(),
+  userId: integer("user_id").notNull(),
+  serviceId: integer("service_id"),
+  serviceSlug: text("service_slug").notNull(),
+  serviceName: text("service_name").notNull(),
+  platform: text("platform").notNull(),
+  targetUrl: text("target_url").notNull(),
+  quantity: integer("quantity").notNull(),
+  pricePer1000: money("price_per_1000").notNull(),
+  totalPrice: money("total_price").notNull(),
+  status: text("status", {
+    enum: [
+      "awaiting_payment",
+      "awaiting_verification",
+      "payment_success",
+      "processing",
+      "completed",
+      "failed",
+      "refunded",
+    ],
+  })
+    .notNull()
+    .default("awaiting_payment"),
+  paymentMethod: text("payment_method", {
+    enum: ["dana", "ovo", "gopay", "bank", "balance"],
+  }),
+  paymentProof: text("payment_proof").notNull().default(""),
+  paymentSubmittedAt: epochMs("payment_submitted_at"),
+  paymentVerifiedAt: epochMs("payment_verified_at"),
+  paymentVerifiedBy: integer("payment_verified_by"),
+  adminNote: text("admin_note").notNull().default(""),
+  refundAmount: money("refund_amount").notNull().default(0),
+  refundMethod: text("refund_method", { enum: ["balance", "manual_transfer"] }),
+  refundNote: text("refund_note").notNull().default(""),
+  refundedAt: epochMs("refunded_at"),
+  fulfillmentType: text("fulfillment_type", { enum: ["manual", "provider"] })
+    .notNull()
+    .default("manual"),
+  providerId: text("provider_id"),
+  providerOrderId: text("provider_order_id"),
+  providerStatus: text("provider_status"),
+  providerCharge: money("provider_charge"),
+  startCount: integer("start_count"),
+  remains: integer("remains"),
+  createdAt: epochMs("created_at").notNull(),
+  updatedAt: epochMs("updated_at").notNull(),
+  completedAt: epochMs("completed_at"),
+});
+
+export const orderPayments = pgTable("order_payments", {
+  id: serial("id").primaryKey(),
+  orderId: integer("order_id").notNull(),
+  userId: integer("user_id").notNull(),
+  method: text("method", { enum: ["dana", "ovo", "gopay", "bank", "balance"] }).notNull(),
+  amount: money("amount").notNull(),
+  proof: text("proof").notNull().default(""),
+  status: text("status", { enum: ["pending", "verified", "rejected"] })
+    .notNull()
+    .default("pending"),
+  gateway: text("gateway"),
+  gatewayReference: text("gateway_reference"),
+  verifiedBy: integer("verified_by"),
+  verifiedAt: epochMs("verified_at"),
+  createdAt: epochMs("created_at").notNull(),
+  updatedAt: epochMs("updated_at").notNull(),
+});
+
+export const orderStatusHistory = pgTable("order_status_history", {
+  id: serial("id").primaryKey(),
+  orderId: integer("order_id").notNull(),
+  fromStatus: text("from_status"),
+  toStatus: text("to_status").notNull(),
+  actorUserId: integer("actor_user_id"),
+  note: text("note").notNull().default(""),
+  createdAt: epochMs("created_at").notNull(),
 });

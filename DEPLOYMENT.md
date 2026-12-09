@@ -56,6 +56,15 @@ layanan, untuk referensi bila suatu saat perlu membuat project baru.
   di UI): kelola tugas/reward, verifikasi bukti, withdraw, pengguna
   (role/suspend), transaksi, statistik, pengaturan, checklist kesiapan
   publik.
+- Pengiklan (sistem pemesanan manual): pembeli memesan layanan Instagram,
+  TikTok, YouTube, Telegram (link target + jumlah, harga otomatis per
+  1.000), checkout, lalu membayar transfer manual (DANA/OVO/GoPay/bank)
+  atau saldo pengiklan. Admin memverifikasi pembayaran, mengubah status
+  pesanan (Menunggu Pembayaran, Menunggu Verifikasi, Pembayaran Berhasil,
+  Sedang Diproses, Selesai, Gagal, Refund), refund manual, serta menambah/
+  menghapus/mengatur harga layanan. Tabel `services`, `orders`,
+  `order_payments`, `order_status_history` dibuat idempoten saat startup;
+  kolom `provider_*` disiapkan untuk integrasi Provider API di masa depan.
 - Light/dark mode tersimpan, tampilan mobile-first.
 
 ## Deployment ke Railway (tanpa kartu kredit) — disarankan
@@ -245,6 +254,8 @@ SESSION_SECRET=… -p 3000:3000 socialboost`. Contoh env di `.env.example`.
 ## Yang masih simulasi/manual
 
 - Pembayaran withdraw: manual oleh admin, bukan transfer otomatis.
+- Pesanan pengiklan: pembayaran dan pemrosesan manual oleh admin; belum
+  ada Provider API, payment gateway, atau biaya provider otomatis.
 - Verifikasi bukti tugas: manual oleh admin berdasarkan bukti teks
   (username/komentar), belum ada verifikasi otomatis ke platform media sosial.
 - Tugas awal adalah katalog contoh generik tanpa tautan tujuan sampai admin

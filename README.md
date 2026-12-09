@@ -4,7 +4,16 @@ SocialBoost adalah platform tugas media sosial untuk mendapatkan reward.
 Pengguna dapat mengerjakan tugas Instagram, TikTok, YouTube, dan Telegram,
 mengirim bukti untuk diverifikasi admin, mengumpulkan saldo di wallet,
 mengundang teman melalui referral, dan mengajukan withdraw ke DANA, OVO,
-GoPay, atau bank.
+GoPay, atau bank. Pengguna juga dapat beralih ke sisi **Pengiklan** dan
+memesan layanan Instagram, TikTok, YouTube, dan Telegram secara manual:
+pilih layanan, masukkan link target, tentukan jumlah, harga dihitung
+otomatis, lalu checkout. Pembayaran transfer manual (DANA/OVO/GoPay/bank)
+atau saldo pengiklan diverifikasi admin sebelum pesanan diproses, dengan
+status Menunggu Pembayaran, Menunggu Verifikasi, Pembayaran Berhasil,
+Sedang Diproses, Selesai, Gagal, dan Refund. Belum ada integrasi Provider
+API; struktur database (`services`, `orders`, `order_payments`,
+`order_status_history`, kolom `provider_*`) disiapkan agar integrasi itu
+bisa ditambahkan nanti tanpa membangun ulang website.
 
 Paket kode ini disiapkan untuk repository GitHub **Luccy26/socialboost**
 dan deployment ke **Railway**. Situs live saat ini:
@@ -96,15 +105,20 @@ Penting agar data yang sudah ada tidak hilang:
 Setelah deploy ulang selesai (status Active / Deployment successful), buka
 situsnya dan login dengan akun admin yang sudah ada. Di Panel Admin, email
 support dapat diisi pada pengaturan; alamat itu tampil di halaman Support,
-footer, dan halaman legal setelah diisi.
+footer, dan halaman legal setelah diisi. Untuk fitur Pengiklan, isi juga
+**petunjuk pembayaran manual** (tujuan transfer) di Panel Admin agar
+pembeli tahu ke mana harus transfer, dan atur layanan serta harga per
+1.000 tiap layanan bila perlu (Panel Admin → Layanan & harga). Pesanan
+masuk dikelola di Panel Admin → Kelola pesanan.
 
 Panduan deployment dari nol (project baru) ada di
 [`DEPLOYMENT.md`](DEPLOYMENT.md).
 
 ## Catatan data
 
-Verifikasi bukti tugas dan pembayaran withdraw masih dilakukan manual oleh
-admin. Paket ini tidak mengaktifkan pembayaran otomatis.
+Verifikasi bukti tugas, pembayaran withdraw, pembayaran pesanan, dan isi
+saldo pengiklan masih dilakukan manual oleh admin. Paket ini tidak
+mengaktifkan pembayaran otomatis/payment gateway maupun Provider API.
 
 ## Menjalankan dengan Docker
 

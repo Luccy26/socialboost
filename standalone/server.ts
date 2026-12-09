@@ -57,6 +57,7 @@ const PG_DDL = [
      password_hash TEXT NOT NULL, salt TEXT NOT NULL,
      role TEXT NOT NULL DEFAULT 'user', referral_code TEXT NOT NULL UNIQUE,
      referred_by INTEGER, balance BIGINT NOT NULL DEFAULT 0,
+     advertiser_balance BIGINT NOT NULL DEFAULT 0,
      total_earned BIGINT NOT NULL DEFAULT 0, xp INTEGER NOT NULL DEFAULT 0,
      status TEXT NOT NULL DEFAULT 'active',
      referral_bonus_paid INTEGER NOT NULL DEFAULT 0,
@@ -69,7 +70,8 @@ const PG_DDL = [
      description TEXT NOT NULL, reward BIGINT NOT NULL,
      est_minutes INTEGER NOT NULL DEFAULT 2, target_url TEXT NOT NULL DEFAULT '',
      proof_hint TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
-     popular INTEGER NOT NULL DEFAULT 0, created_at BIGINT NOT NULL)`,
+     popular INTEGER NOT NULL DEFAULT 0, campaign_id INTEGER,
+     created_at BIGINT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS completions (
      id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL, task_id INTEGER NOT NULL,
      status TEXT NOT NULL DEFAULT 'in_progress', proof TEXT NOT NULL DEFAULT '',
@@ -97,9 +99,79 @@ const PG_DDL = [
   `CREATE TABLE IF NOT EXISTS settings (
      id INTEGER PRIMARY KEY, min_withdraw BIGINT NOT NULL DEFAULT 10000,
      public_base_url TEXT NOT NULL DEFAULT '',
-     support_email TEXT NOT NULL DEFAULT '')`,
+     support_email TEXT NOT NULL DEFAULT '',
+     topup_instructions TEXT NOT NULL DEFAULT '')`,
+  // Note: topup_instructions is intentionally not named here — on existing
+  // deployments the column is only added by the ALTERs in initialize(),
+  // which run after this DDL.
   `INSERT INTO settings (id, min_withdraw, public_base_url, support_email)
      VALUES (1, 10000, '', '') ON CONFLICT (id) DO NOTHING`,
+  `CREATE TABLE IF NOT EXISTS campaign_services (
+     service_key TEXT PRIMARY KEY, price_per_1000 BIGINT NOT NULL,
+     updated_at BIGINT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS campaigns (
+     id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL,
+     service_key TEXT NOT NULL, platform TEXT NOT NULL,
+     target_url TEXT NOT NULL, quantity INTEGER NOT NULL,
+     fulfilled INTEGER NOT NULL DEFAULT 0,
+     price_per_1000 BIGINT NOT NULL, unit_price BIGINT NOT NULL,
+     reward_per_unit BIGINT NOT NULL, total_cost BIGINT NOT NULL,
+     refunded_amount BIGINT NOT NULL DEFAULT 0,
+     status TEXT NOT NULL DEFAULT 'active',
+     created_at BIGINT NOT NULL, finished_at BIGINT)`,
+  `CREATE TABLE IF NOT EXISTS advertiser_topups (
+     id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL,
+     amount BIGINT NOT NULL, method TEXT NOT NULL, proof TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'pending',
+     created_at BIGINT NOT NULL, reviewed_at BIGINT)`,
+  `CREATE TABLE IF NOT EXISTS advertiser_transactions (
+     id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL, type TEXT NOT NULL,
+     amount BIGINT NOT NULL, description TEXT NOT NULL,
+     campaign_id INTEGER, order_id INTEGER, created_at BIGINT NOT NULL)`,
+  // Manual ordering system. provider_* columns are reserved for a future
+  // Provider API integration and stay null while fulfillment is manual.
+  `CREATE TABLE IF NOT EXISTS services (
+     id SERIAL PRIMARY KEY, slug TEXT NOT NULL UNIQUE, platform TEXT NOT NULL,
+     name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+     price_per_1000 BIGINT NOT NULL, min_quantity INTEGER NOT NULL DEFAULT 10,
+     max_quantity INTEGER NOT NULL DEFAULT 100000,
+     target_hint TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
+     sort_order INTEGER NOT NULL DEFAULT 0,
+     fulfillment_type TEXT NOT NULL DEFAULT 'manual',
+     provider_id TEXT, provider_service_id TEXT,
+     provider_price_per_1000 BIGINT,
+     created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS orders (
+     id SERIAL PRIMARY KEY, order_code TEXT NOT NULL UNIQUE,
+     user_id INTEGER NOT NULL, service_id INTEGER,
+     service_slug TEXT NOT NULL, service_name TEXT NOT NULL,
+     platform TEXT NOT NULL, target_url TEXT NOT NULL,
+     quantity INTEGER NOT NULL, price_per_1000 BIGINT NOT NULL,
+     total_price BIGINT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'awaiting_payment',
+     payment_method TEXT, payment_proof TEXT NOT NULL DEFAULT '',
+     payment_submitted_at BIGINT, payment_verified_at BIGINT,
+     payment_verified_by INTEGER, admin_note TEXT NOT NULL DEFAULT '',
+     refund_amount BIGINT NOT NULL DEFAULT 0, refund_method TEXT,
+     refund_note TEXT NOT NULL DEFAULT '', refunded_at BIGINT,
+     fulfillment_type TEXT NOT NULL DEFAULT 'manual',
+     provider_id TEXT, provider_order_id TEXT, provider_status TEXT,
+     provider_charge BIGINT, start_count INTEGER, remains INTEGER,
+     created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL,
+     completed_at BIGINT)`,
+  `CREATE TABLE IF NOT EXISTS order_payments (
+     id SERIAL PRIMARY KEY, order_id INTEGER NOT NULL,
+     user_id INTEGER NOT NULL, method TEXT NOT NULL,
+     amount BIGINT NOT NULL, proof TEXT NOT NULL DEFAULT '',
+     status TEXT NOT NULL DEFAULT 'pending',
+     gateway TEXT, gateway_reference TEXT,
+     verified_by INTEGER, verified_at BIGINT,
+     created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS order_status_history (
+     id SERIAL PRIMARY KEY, order_id INTEGER NOT NULL,
+     from_status TEXT, to_status TEXT NOT NULL,
+     actor_user_id INTEGER, note TEXT NOT NULL DEFAULT '',
+     created_at BIGINT NOT NULL)`,
 ];
 
 const SQLITE_DDL = PG_DDL.map((stmt) =>
@@ -173,18 +245,28 @@ async function initialize(): Promise<void> {
   for (const statement of DIALECT === "pg" ? PG_DDL : SQLITE_DDL) {
     await handle.exec(statement);
   }
-  // Existing deployments predate support_email; add it idempotently.
-  if (DIALECT === "pg") {
-    await handle.exec(
-      "ALTER TABLE settings ADD COLUMN IF NOT EXISTS support_email TEXT NOT NULL DEFAULT ''",
-    );
-  } else {
-    try {
+  // Existing deployments predate some columns; add them idempotently.
+  const extraColumns: Array<[string, string]> = [
+    ["settings", "support_email TEXT NOT NULL DEFAULT ''"],
+    ["settings", "topup_instructions TEXT NOT NULL DEFAULT ''"],
+    ["users", "advertiser_balance BIGINT NOT NULL DEFAULT 0"],
+    ["tasks", "campaign_id INTEGER"],
+    ["settings", "services_seeded INTEGER NOT NULL DEFAULT 0"],
+    ["advertiser_transactions", "order_id INTEGER"],
+  ];
+  for (const [table, column] of extraColumns) {
+    const definition =
+      DIALECT === "pg" ? column : column.replaceAll("BIGINT", "INTEGER");
+    if (DIALECT === "pg") {
       await handle.exec(
-        "ALTER TABLE settings ADD COLUMN support_email TEXT NOT NULL DEFAULT ''",
+        `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${definition}`,
       );
-    } catch {
-      /* column already exists */
+    } else {
+      try {
+        await handle.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
+      } catch {
+        /* column already exists */
+      }
     }
   }
   // Seed the starter task catalog once (idempotent; no-op when tasks exist).

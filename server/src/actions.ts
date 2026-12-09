@@ -1,5 +1,5 @@
 import { defineAction, z, type ActionsModule, type SpaceDb } from "@hatch/space-sdk";
-import { and, desc, eq, gte, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lt, ne, sql } from "drizzle-orm";
 import * as schema from "./schema";
 
 const DEFAULT_MIN_WITHDRAW = 10000;
@@ -171,6 +171,445 @@ async function notify(db: Db, userId: number, title: string, body: string) {
   });
 }
 
+// ------------------------------------------------------------- advertiser
+// Manual ordering system: buyers order a service, pay by manual transfer
+// (DANA/OVO/GoPay/bank) or from their verified advertiser balance, and an
+// admin verifies payment before the order is processed by hand. There is
+// deliberately no Provider API integration yet; the services/orders tables
+// carry nullable provider_* columns so one can be connected later without
+// rebuilding the schema. The catalog defaults below seed the services table
+// once (prices carried over from the old campaign_services overrides); after
+// that, admin manages services in the database. Legacy campaigns created by
+// the previous system keep working until they finish or are cancelled.
+const SERVICE_KEYS = [
+  "website_traffic",
+  "instagram_followers",
+  "instagram_likes",
+  "tiktok_followers",
+  "tiktok_likes",
+  "youtube_subscribers",
+  "youtube_likes",
+  "telegram_members",
+] as const;
+type ServiceKey = (typeof SERVICE_KEYS)[number];
+
+const SERVICES: Record<
+  ServiceKey,
+  {
+    label: string;
+    platform: "instagram" | "tiktok" | "youtube" | "telegram" | "website";
+    defaultPricePer1000: number;
+    taskTitle: string;
+    taskDescription: string;
+    proofHint: string;
+    estMinutes: number;
+    hosts: string[]; // allowed target hosts (empty = any https site)
+    targetHint: string;
+  }
+> = {
+  website_traffic: {
+    label: "Trafik ke situs",
+    platform: "website",
+    defaultPricePer1000: 100000,
+    taskTitle: "Kunjungi situs tujuan",
+    taskDescription:
+      "Buka tautan situs tujuan, lihat isinya minimal 30 detik, lalu kirim bukti kunjunganmu.",
+    proofHint: "Nama kamu + halaman yang kamu buka",
+    estMinutes: 2,
+    hosts: [],
+    targetHint: "https://situs-kamu.com/halaman",
+  },
+  instagram_followers: {
+    label: "Pengikut Instagram",
+    platform: "instagram",
+    defaultPricePer1000: 500000,
+    taskTitle: "Follow akun Instagram tujuan",
+    taskDescription:
+      "Buka tautan tugas, follow akun Instagram tujuan, dan jangan unfollow minimal 7 hari.",
+    proofHint: "Username Instagram kamu",
+    estMinutes: 2,
+    hosts: ["instagram.com"],
+    targetHint: "https://www.instagram.com/username",
+  },
+  instagram_likes: {
+    label: "Suka Instagram",
+    platform: "instagram",
+    defaultPricePer1000: 200000,
+    taskTitle: "Like postingan Instagram tujuan",
+    taskDescription: "Buka tautan postingan tujuan lalu tekan tombol like.",
+    proofHint: "Username Instagram kamu",
+    estMinutes: 1,
+    hosts: ["instagram.com"],
+    targetHint: "https://www.instagram.com/p/…",
+  },
+  tiktok_followers: {
+    label: "Pengikut TikTok",
+    platform: "tiktok",
+    defaultPricePer1000: 500000,
+    taskTitle: "Follow akun TikTok tujuan",
+    taskDescription: "Buka tautan tugas, follow akun TikTok tujuan, dan pertahankan minimal 7 hari.",
+    proofHint: "Username TikTok kamu",
+    estMinutes: 2,
+    hosts: ["tiktok.com"],
+    targetHint: "https://www.tiktok.com/@username",
+  },
+  tiktok_likes: {
+    label: "Suka TikTok",
+    platform: "tiktok",
+    defaultPricePer1000: 200000,
+    taskTitle: "Like video TikTok tujuan",
+    taskDescription: "Tonton video tujuan sampai selesai lalu tekan tombol like.",
+    proofHint: "Username TikTok kamu",
+    estMinutes: 1,
+    hosts: ["tiktok.com"],
+    targetHint: "https://www.tiktok.com/@username/video/…",
+  },
+  youtube_subscribers: {
+    label: "Subscribe YouTube",
+    platform: "youtube",
+    defaultPricePer1000: 400000,
+    taskTitle: "Subscribe channel YouTube tujuan",
+    taskDescription: "Subscribe channel tujuan dan nyalakan lonceng notifikasi.",
+    proofHint: "Nama channel YouTube kamu",
+    estMinutes: 2,
+    hosts: ["youtube.com", "youtu.be"],
+    targetHint: "https://www.youtube.com/@channel",
+  },
+  youtube_likes: {
+    label: "Suka YouTube",
+    platform: "youtube",
+    defaultPricePer1000: 200000,
+    taskTitle: "Like video YouTube tujuan",
+    taskDescription: "Tonton video tujuan minimal 1 menit lalu tekan like.",
+    proofHint: "Nama channel YouTube kamu",
+    estMinutes: 2,
+    hosts: ["youtube.com", "youtu.be"],
+    targetHint: "https://www.youtube.com/watch?v=…",
+  },
+  telegram_members: {
+    label: "Anggota Telegram",
+    platform: "telegram",
+    defaultPricePer1000: 300000,
+    taskTitle: "Join grup/channel Telegram tujuan",
+    taskDescription:
+      "Bergabung ke grup/channel Telegram tujuan dan tetap menjadi anggota minimal 7 hari.",
+    proofHint: "Username Telegram kamu",
+    estMinutes: 2,
+    hosts: ["t.me", "telegram.me", "telegram.org"],
+    targetHint: "https://t.me/namagrup",
+  },
+};
+
+async function getServicePrices(db: Db): Promise<Record<ServiceKey, number>> {
+  const rows = await db.select().from(schema.campaignServices);
+  const prices = {} as Record<ServiceKey, number>;
+  for (const key of SERVICE_KEYS) {
+    const row = rows.find((r) => r.serviceKey === key);
+    prices[key] = row?.pricePer1000 ?? SERVICES[key].defaultPricePer1000;
+  }
+  return prices;
+}
+
+// Seeds the manual-order service catalog exactly once. Prices inherit any
+// admin override from the legacy campaign_services table. The website
+// traffic service is not part of the manual catalog (Instagram, TikTok,
+// YouTube, Telegram only); legacy website campaigns still finish normally.
+async function ensureServices(db: Db) {
+  const settings = await getSettingsRow(db);
+  if (settings?.servicesSeeded === 1) return;
+  const existing = await db.select().from(schema.services).limit(1);
+  if (existing.length === 0) {
+    const prices = await getServicePrices(db);
+    const now = Date.now();
+    let sortOrder = 0;
+    for (const key of SERVICE_KEYS) {
+      const svc = SERVICES[key];
+      if (svc.platform === "website") continue;
+      sortOrder += 1;
+      try {
+        await db.insert(schema.services).values({
+          slug: key,
+          platform: svc.platform,
+          name: svc.label,
+          description: `${svc.label} untuk tautan target kamu. Pesanan diproses manual oleh admin setelah pembayaran terverifikasi.`,
+          pricePer1000: prices[key],
+          minQuantity: 10,
+          maxQuantity: 100000,
+          targetHint: svc.targetHint,
+          active: 1,
+          sortOrder,
+          fulfillmentType: "manual",
+          providerId: null,
+          providerServiceId: null,
+          providerPricePer1000: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+      } catch {
+        /* a concurrent first load already seeded this service */
+      }
+    }
+  }
+  if (settings) {
+    await db
+      .update(schema.settings)
+      .set({ servicesSeeded: 1 })
+      .where(eq(schema.settings.id, 1));
+  } else {
+    try {
+      await db.insert(schema.settings).values({
+        id: 1,
+        minWithdraw: DEFAULT_MIN_WITHDRAW,
+        servicesSeeded: 1,
+      });
+    } catch {
+      /* settings row created concurrently */
+    }
+  }
+}
+
+const serviceOut = z.object({
+  id: z.number(),
+  slug: z.string(),
+  platform: z.string(),
+  name: z.string(),
+  description: z.string(),
+  pricePer1000: z.number(),
+  minQuantity: z.number(),
+  maxQuantity: z.number(),
+  targetHint: z.string(),
+  active: z.number(),
+});
+
+function toServiceOut(svc: typeof schema.services.$inferSelect) {
+  return {
+    id: svc.id,
+    slug: svc.slug,
+    platform: svc.platform,
+    name: svc.name,
+    description: svc.description,
+    pricePer1000: svc.pricePer1000,
+    minQuantity: svc.minQuantity,
+    maxQuantity: svc.maxQuantity,
+    targetHint: svc.targetHint,
+    active: svc.active,
+  };
+}
+
+// Allowed target hosts per platform, so a buyer cannot order Instagram
+// followers for a TikTok link by mistake.
+const PLATFORM_HOSTS: Record<string, string[]> = {
+  instagram: ["instagram.com"],
+  tiktok: ["tiktok.com"],
+  youtube: ["youtube.com", "youtu.be"],
+  telegram: ["t.me", "telegram.me", "telegram.org"],
+};
+
+const PLATFORM_LABELS: Record<string, string> = {
+  instagram: "Instagram",
+  tiktok: "TikTok",
+  youtube: "YouTube",
+  telegram: "Telegram",
+  website: "Situs Web",
+};
+
+const ORDER_STATUS_LABELS: Record<string, string> = {
+  awaiting_payment: "Menunggu Pembayaran",
+  awaiting_verification: "Menunggu Verifikasi",
+  payment_success: "Pembayaran Berhasil",
+  processing: "Sedang Diproses",
+  completed: "Selesai",
+  failed: "Gagal",
+  refunded: "Refund",
+};
+
+const orderOut = z.object({
+  id: z.number(),
+  orderCode: z.string(),
+  serviceId: z.number().nullable(),
+  serviceName: z.string(),
+  platform: z.string(),
+  targetUrl: z.string(),
+  quantity: z.number(),
+  pricePer1000: z.number(),
+  totalPrice: z.number(),
+  status: z.string(),
+  paymentMethod: z.string().nullable(),
+  paymentProof: z.string(),
+  paymentSubmittedAt: z.number().nullable(),
+  paymentVerifiedAt: z.number().nullable(),
+  adminNote: z.string(),
+  refundAmount: z.number(),
+  refundMethod: z.string().nullable(),
+  refundNote: z.string(),
+  refundedAt: z.number().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  completedAt: z.number().nullable(),
+  history: z.array(
+    z.object({
+      fromStatus: z.string().nullable(),
+      toStatus: z.string(),
+      note: z.string(),
+      createdAt: z.number(),
+    }),
+  ),
+});
+
+type OrderRow = typeof schema.orders.$inferSelect;
+type OrderHistoryRow = typeof schema.orderStatusHistory.$inferSelect;
+
+function toOrderOut(order: OrderRow, history: OrderHistoryRow[]) {
+  return {
+    id: order.id,
+    orderCode: order.orderCode,
+    serviceId: order.serviceId,
+    serviceName: order.serviceName,
+    platform: order.platform,
+    targetUrl: order.targetUrl,
+    quantity: order.quantity,
+    pricePer1000: order.pricePer1000,
+    totalPrice: order.totalPrice,
+    status: order.status,
+    paymentMethod: order.paymentMethod,
+    paymentProof: order.paymentProof,
+    paymentSubmittedAt: order.paymentSubmittedAt,
+    paymentVerifiedAt: order.paymentVerifiedAt,
+    adminNote: order.adminNote,
+    refundAmount: order.refundAmount,
+    refundMethod: order.refundMethod,
+    refundNote: order.refundNote,
+    refundedAt: order.refundedAt,
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+    completedAt: order.completedAt,
+    history: history
+      .filter((h) => h.orderId === order.id)
+      .map((h) => ({
+        fromStatus: h.fromStatus,
+        toStatus: h.toStatus,
+        note: h.note,
+        createdAt: h.createdAt,
+      })),
+  };
+}
+
+async function recordOrderHistory(
+  db: Db,
+  orderId: number,
+  fromStatus: string | null,
+  toStatus: string,
+  actorUserId: number | null,
+  note = "",
+) {
+  await db.insert(schema.orderStatusHistory).values({
+    orderId,
+    fromStatus,
+    toStatus,
+    actorUserId,
+    note,
+    createdAt: Date.now(),
+  });
+}
+
+function orderTotalPrice(pricePer1000: number, quantity: number): number {
+  return Math.ceil((pricePer1000 * quantity) / 1000);
+}
+
+const campaignOut = z.object({
+  id: z.number(),
+  serviceKey: z.string(),
+  serviceLabel: z.string(),
+  platform: z.string(),
+  targetUrl: z.string(),
+  quantity: z.number(),
+  fulfilled: z.number(),
+  pricePer1000: z.number(),
+  unitPrice: z.number(),
+  rewardPerUnit: z.number(),
+  totalCost: z.number(),
+  refundedAmount: z.number(),
+  status: z.string(),
+  createdAt: z.number(),
+  finishedAt: z.number().nullable(),
+});
+
+function toCampaignOut(c: typeof schema.campaigns.$inferSelect) {
+  return {
+    id: c.id,
+    serviceKey: c.serviceKey,
+    serviceLabel: SERVICES[c.serviceKey as ServiceKey]?.label ?? c.serviceKey,
+    platform: c.platform,
+    targetUrl: c.targetUrl,
+    quantity: c.quantity,
+    fulfilled: c.fulfilled,
+    pricePer1000: c.pricePer1000,
+    unitPrice: c.unitPrice,
+    rewardPerUnit: c.rewardPerUnit,
+    totalCost: c.totalCost,
+    refundedAmount: c.refundedAmount,
+    status: c.status,
+    createdAt: c.createdAt,
+    finishedAt: c.finishedAt,
+  };
+}
+
+const topupOut = z.object({
+  id: z.number(),
+  amount: z.number(),
+  method: z.string(),
+  proof: z.string(),
+  status: z.string(),
+  createdAt: z.number(),
+  reviewedAt: z.number().nullable(),
+});
+
+function toTopupOut(t: typeof schema.advertiserTopups.$inferSelect) {
+  return {
+    id: t.id,
+    amount: t.amount,
+    method: t.method,
+    proof: t.proof,
+    status: t.status,
+    createdAt: t.createdAt,
+    reviewedAt: t.reviewedAt,
+  };
+}
+
+const advertiserTxOut = z.object({
+  id: z.number(),
+  type: z.string(),
+  amount: z.number(),
+  description: z.string(),
+  campaignId: z.number().nullable(),
+  orderId: z.number().nullable(),
+  createdAt: z.number(),
+});
+
+async function creditAdvertiser(
+  db: Db,
+  userId: number,
+  amount: number,
+  type: "top_up" | "campaign_refund" | "order_refund",
+  description: string,
+  campaignId: number | null,
+  orderId: number | null = null,
+) {
+  await db
+    .update(schema.users)
+    .set({ advertiserBalance: sql`${schema.users.advertiserBalance} + ${amount}` })
+    .where(eq(schema.users.id, userId));
+  await db.insert(schema.advertiserTransactions).values({
+    userId,
+    type,
+    amount,
+    description,
+    campaignId,
+    orderId,
+    createdAt: Date.now(),
+  });
+}
+
 const userOut = z.object({
   id: z.number(),
   name: z.string(),
@@ -179,6 +618,7 @@ const userOut = z.object({
   status: z.string(),
   referralCode: z.string(),
   balance: z.number(),
+  advertiserBalance: z.number(),
   totalEarned: z.number(),
   xp: z.number(),
   createdAt: z.number(),
@@ -193,6 +633,7 @@ function toUserOut(u: typeof schema.users.$inferSelect) {
     status: u.status,
     referralCode: u.referralCode,
     balance: u.balance,
+    advertiserBalance: u.advertiserBalance,
     totalEarned: u.totalEarned,
     xp: u.xp,
     createdAt: u.createdAt,
@@ -210,10 +651,12 @@ const taskOut = z.object({
   proofHint: z.string(),
   active: z.number(),
   popular: z.number(),
+  campaignId: z.number().nullable(),
+  quotaLeft: z.number().nullable(),
   createdAt: z.number(),
 });
 
-function toTaskOut(t: typeof schema.tasks.$inferSelect) {
+function toTaskOut(t: typeof schema.tasks.$inferSelect, quotaLeft: number | null = null) {
   return {
     id: t.id,
     platform: t.platform,
@@ -225,6 +668,8 @@ function toTaskOut(t: typeof schema.tasks.$inferSelect) {
     proofHint: t.proofHint,
     active: t.active,
     popular: t.popular,
+    campaignId: t.campaignId,
+    quotaLeft,
     createdAt: t.createdAt,
   };
 }
@@ -364,11 +809,13 @@ const STARTER_TASKS: Array<{
 
 export const Actions = {
   initializeCatalog: defineAction({
-    description: "Seeds the starter SocialBoost task catalog once, only when no tasks exist yet.",
+    description:
+      "Seeds the starter task catalog and manual-order services once, only when they do not exist yet.",
     request: z.object({}),
     response: z.object({ seeded: z.number() }),
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
+      await ensureServices(db);
       const existing = await db.select().from(schema.tasks).limit(1);
       if (existing.length > 0) return { seeded: 0 };
       const now = Date.now();
@@ -401,13 +848,17 @@ export const Actions = {
         referralBonus: z.number(),
         publicBaseUrl: z.string(),
         supportEmail: z.string(),
+        topupInstructions: z.string(),
       }),
+      services: z.array(serviceOut),
       tasks: z.array(taskOut),
       user: userOut.nullable(),
       completions: z.array(
         z.object({
           id: z.number(),
           taskId: z.number(),
+          taskTitle: z.string(),
+          platform: z.string(),
           status: z.string(),
           proof: z.string(),
           reward: z.number(),
@@ -463,6 +914,10 @@ export const Actions = {
           createdAt: z.number(),
         }),
       ),
+      campaigns: z.array(campaignOut),
+      orders: z.array(orderOut),
+      topups: z.array(topupOut),
+      advertiserTransactions: z.array(advertiserTxOut),
       admin: z
         .object({
           totalUsers: z.number(),
@@ -479,6 +934,7 @@ export const Actions = {
               role: z.string(),
               status: z.string(),
               balance: z.number(),
+              advertiserBalance: z.number(),
               totalEarned: z.number(),
               xp: z.number(),
               referralCode: z.string(),
@@ -534,24 +990,86 @@ export const Actions = {
               createdAt: z.number(),
             }),
           ),
+          campaigns: z.array(
+            campaignOut.extend({ userName: z.string(), userEmail: z.string() }),
+          ),
+          orders: z.array(
+            orderOut.extend({ userName: z.string(), userEmail: z.string() }),
+          ),
+          allServices: z.array(serviceOut),
+          orderStats: z.object({
+            totalOrders: z.number(),
+            awaitingPayment: z.number(),
+            awaitingVerification: z.number(),
+            processing: z.number(),
+            completed: z.number(),
+            paidValue: z.number(),
+            totalRefunded: z.number(),
+          }),
+          pendingTopups: z.array(
+            topupOut.extend({ userName: z.string(), userEmail: z.string() }),
+          ),
+          campaignStats: z.object({
+            totalCampaigns: z.number(),
+            activeCampaigns: z.number(),
+            totalOrdered: z.number(),
+            totalFulfilled: z.number(),
+            totalSpent: z.number(),
+            totalRefunded: z.number(),
+            pendingTopupTotal: z.number(),
+            totalAdvertiserBalance: z.number(),
+          }),
         })
         .nullable(),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      await ensureServices(db);
+      const allServices = await db
+        .select()
+        .from(schema.services)
+        .orderBy(schema.services.sortOrder, schema.services.id);
+      const allOrders = await db
+        .select()
+        .from(schema.orders)
+        .orderBy(desc(schema.orders.id));
+      const allOrderHistory = await db
+        .select()
+        .from(schema.orderStatusHistory)
+        .orderBy(schema.orderStatusHistory.id);
       const allTasks = await db.select().from(schema.tasks).orderBy(desc(schema.tasks.popular), desc(schema.tasks.reward));
-      const tasks = allTasks.filter((t) => t.active === 1).map(toTaskOut);
+      const allCampaigns = await db
+        .select()
+        .from(schema.campaigns)
+        .orderBy(desc(schema.campaigns.id));
+      const campaignById = new Map(allCampaigns.map((c) => [c.id, c]));
+      const allCompletionsForQuota = await db.select().from(schema.completions);
+      const quotaLeftFor = (t: typeof schema.tasks.$inferSelect): number | null => {
+        if (!t.campaignId) return null;
+        const campaign = campaignById.get(t.campaignId);
+        if (!campaign) return 0;
+        const reserved = allCompletionsForQuota.filter(
+          (c) => c.taskId === t.id && c.status !== "rejected",
+        ).length;
+        return Math.max(0, campaign.quantity - reserved);
+      };
+      const tasks = allTasks
+        .filter((t) => t.active === 1)
+        .map((t) => toTaskOut(t, quotaLeftFor(t)));
+      const services = allServices.filter((svc) => svc.active === 1).map(toServiceOut);
       const settingsRow = await getSettingsRow(db);
       const settings = {
         minWithdraw: settingsRow?.minWithdraw ?? DEFAULT_MIN_WITHDRAW,
         referralBonus: REFERRAL_BONUS,
         publicBaseUrl: settingsRow?.publicBaseUrl ?? "",
         supportEmail: settingsRow?.supportEmail ?? "",
+        topupInstructions: settingsRow?.topupInstructions ?? "",
       };
       const user = await authUser(db, args.token);
       if (!user) {
         return {
           settings,
+          services,
           tasks,
           user: null,
           completions: [],
@@ -560,6 +1078,10 @@ export const Actions = {
           notifications: [],
           referrals: [],
           tickets: [],
+          campaigns: [],
+          orders: [],
+          topups: [],
+          advertiserTransactions: [],
           admin: null,
         };
       }
@@ -595,6 +1117,18 @@ export const Actions = {
         .from(schema.tickets)
         .where(eq(schema.tickets.userId, user.id))
         .orderBy(desc(schema.tickets.id));
+      const myCampaigns = allCampaigns.filter((c) => c.userId === user.id);
+      const myTopups = await db
+        .select()
+        .from(schema.advertiserTopups)
+        .where(eq(schema.advertiserTopups.userId, user.id))
+        .orderBy(desc(schema.advertiserTopups.id));
+      const myAdvertiserTx = await db
+        .select()
+        .from(schema.advertiserTransactions)
+        .where(eq(schema.advertiserTransactions.userId, user.id))
+        .orderBy(desc(schema.advertiserTransactions.id))
+        .limit(100);
 
       let admin = null;
       if (user.role === "admin") {
@@ -624,6 +1158,11 @@ export const Actions = {
           .from(schema.tickets)
           .where(eq(schema.tickets.status, "open"))
           .orderBy(desc(schema.tickets.id));
+        const pendingTopupRows = await db
+          .select()
+          .from(schema.advertiserTopups)
+          .where(eq(schema.advertiserTopups.status, "pending"))
+          .orderBy(desc(schema.advertiserTopups.id));
         admin = {
           totalUsers: allUsers.length,
           totalTasks: allTasks.length,
@@ -644,6 +1183,7 @@ export const Actions = {
               role: u.role,
               status: u.status,
               balance: u.balance,
+              advertiserBalance: u.advertiserBalance,
               totalEarned: u.totalEarned,
               xp: u.xp,
               referralCode: u.referralCode,
@@ -662,7 +1202,7 @@ export const Actions = {
             status: t.status,
             createdAt: t.createdAt,
           })),
-          allTasks: allTasks.map(toTaskOut),
+          allTasks: allTasks.map((t) => toTaskOut(t, quotaLeftFor(t))),
           submissions: submitted.map((c) => ({
             id: c.id,
             userName: userById.get(c.userId)?.name ?? "-",
@@ -692,16 +1232,59 @@ export const Actions = {
             message: t.message,
             createdAt: t.createdAt,
           })),
+          campaigns: allCampaigns.map((c) => ({
+            ...toCampaignOut(c),
+            userName: userById.get(c.userId)?.name ?? "-",
+            userEmail: userById.get(c.userId)?.email ?? "-",
+          })),
+          orders: allOrders.map((o) => ({
+            ...toOrderOut(o, allOrderHistory),
+            userName: userById.get(o.userId)?.name ?? "-",
+            userEmail: userById.get(o.userId)?.email ?? "-",
+          })),
+          allServices: allServices.map(toServiceOut),
+          orderStats: {
+            totalOrders: allOrders.length,
+            awaitingPayment: allOrders.filter((o) => o.status === "awaiting_payment").length,
+            awaitingVerification: allOrders.filter(
+              (o) => o.status === "awaiting_verification",
+            ).length,
+            processing: allOrders.filter((o) => o.status === "processing").length,
+            completed: allOrders.filter((o) => o.status === "completed").length,
+            paidValue: allOrders
+              .filter((o) => o.paymentVerifiedAt !== null)
+              .reduce((sum, o) => sum + o.totalPrice, 0),
+            totalRefunded: allOrders.reduce((sum, o) => sum + o.refundAmount, 0),
+          },
+          pendingTopups: pendingTopupRows.map((t) => ({
+            ...toTopupOut(t),
+            userName: userById.get(t.userId)?.name ?? "-",
+            userEmail: userById.get(t.userId)?.email ?? "-",
+          })),
+          campaignStats: {
+            totalCampaigns: allCampaigns.length,
+            activeCampaigns: allCampaigns.filter((c) => c.status === "active").length,
+            totalOrdered: allCampaigns.reduce((sum, c) => sum + c.quantity, 0),
+            totalFulfilled: allCampaigns.reduce((sum, c) => sum + c.fulfilled, 0),
+            totalSpent: allCampaigns.reduce((sum, c) => sum + c.totalCost, 0),
+            totalRefunded: allCampaigns.reduce((sum, c) => sum + c.refundedAmount, 0),
+            pendingTopupTotal: pendingTopupRows.reduce((sum, t) => sum + t.amount, 0),
+            totalAdvertiserBalance: allUsers.reduce((sum, u) => sum + u.advertiserBalance, 0),
+          },
         };
       }
 
+      const taskByIdAll = new Map(allTasks.map((t) => [t.id, t]));
       return {
         settings,
+        services,
         tasks,
         user: toUserOut(user),
         completions: completions.map((c) => ({
           id: c.id,
           taskId: c.taskId,
+          taskTitle: taskByIdAll.get(c.taskId)?.title ?? "Tugas",
+          platform: taskByIdAll.get(c.taskId)?.platform ?? "instagram",
           status: c.status,
           proof: c.proof,
           reward: c.reward,
@@ -744,6 +1327,20 @@ export const Actions = {
           subject: t.subject,
           message: t.message,
           status: t.status,
+          createdAt: t.createdAt,
+        })),
+        campaigns: myCampaigns.map(toCampaignOut),
+        orders: allOrders
+          .filter((o) => o.userId === user.id)
+          .map((o) => toOrderOut(o, allOrderHistory)),
+        topups: myTopups.map(toTopupOut),
+        advertiserTransactions: myAdvertiserTx.map((t) => ({
+          id: t.id,
+          type: t.type,
+          amount: t.amount,
+          description: t.description,
+          campaignId: t.campaignId,
+          orderId: t.orderId,
           createdAt: t.createdAt,
         })),
         admin,
@@ -913,6 +1510,28 @@ export const Actions = {
       const taskRows = await db.select().from(schema.tasks).where(eq(schema.tasks.id, args.taskId)).limit(1);
       const task = taskRows[0];
       if (!task || task.active !== 1) return fail("Tugas tidak tersedia.");
+      if (task.campaignId) {
+        const campaignRows = await db
+          .select()
+          .from(schema.campaigns)
+          .where(eq(schema.campaigns.id, task.campaignId))
+          .limit(1);
+        const campaign = campaignRows[0];
+        if (!campaign || campaign.status !== "active") {
+          return fail("Kampanye untuk tugas ini sudah tidak aktif.");
+        }
+        if (campaign.userId === user.id) {
+          return fail("Kamu tidak bisa mengerjakan tugas dari kampanyemu sendiri.");
+        }
+        const taken = await db
+          .select()
+          .from(schema.completions)
+          .where(eq(schema.completions.taskId, task.id));
+        const reserved = taken.filter((c) => c.status !== "rejected").length;
+        if (reserved >= campaign.quantity) {
+          return fail("Kuota kampanye ini sudah penuh. Coba tugas lain.");
+        }
+      }
       const existing = await db
         .select()
         .from(schema.completions)
@@ -967,6 +1586,22 @@ export const Actions = {
       const completion = rows[0];
       if (!completion || completion.userId !== user.id) return fail("Tugas tidak ditemukan.");
       if (completion.status !== "in_progress") return fail("Tugas ini sudah dikirim atau selesai.");
+      const submitTaskRows = await db
+        .select()
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, completion.taskId))
+        .limit(1);
+      const submitTask = submitTaskRows[0];
+      if (submitTask?.campaignId) {
+        const campaignRows = await db
+          .select()
+          .from(schema.campaigns)
+          .where(eq(schema.campaigns.id, submitTask.campaignId))
+          .limit(1);
+        if (!campaignRows[0] || campaignRows[0].status !== "active") {
+          return fail("Kampanye untuk tugas ini sudah tidak aktif, bukti tidak bisa dikirim.");
+        }
+      }
       // Conditional transition: a user can only move their own in-progress
       // task to "submitted" (Pending). "approved" is reachable solely through
       // adminReviewSubmission, so status can never be forged from here.
@@ -1147,7 +1782,7 @@ export const Actions = {
     description: "Admin: adds a new task to the catalog.",
     request: z.object({
       token: z.string().max(200),
-      platform: z.enum(["instagram", "tiktok", "youtube", "telegram"]),
+      platform: z.enum(["instagram", "tiktok", "youtube", "telegram", "website"]),
       title: z.string().trim().min(3, "Judul tugas wajib diisi").max(120),
       description: z.string().trim().min(5, "Deskripsi wajib diisi").max(500),
       reward: z.number().int().min(50, "Reward minimal Rp50").max(1000000),
@@ -1207,6 +1842,14 @@ export const Actions = {
       }
       const policyError = taskPolicyError(args.title, args.description);
       if (policyError) return fail(policyError);
+      const existingTask = await db
+        .select()
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, args.taskId))
+        .limit(1);
+      if (existingTask[0]?.campaignId) {
+        return fail("Tugas kampanye tidak bisa diubah manual. Kelola lewat kampanyenya.");
+      }
       await db
         .update(schema.tasks)
         .set({
@@ -1233,6 +1876,14 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const user = await authUser(db, args.token);
       if (!user || user.role !== "admin") return fail("Hanya admin yang bisa menghapus tugas.");
+      const existingTask = await db
+        .select()
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, args.taskId))
+        .limit(1);
+      if (existingTask[0]?.campaignId) {
+        return fail("Tugas kampanye tidak bisa dihapus manual. Batalkan kampanyenya bila perlu.");
+      }
       const taken = await db
         .select()
         .from(schema.completions)
@@ -1428,7 +2079,8 @@ export const Actions = {
         .from(schema.tasks)
         .where(eq(schema.tasks.id, completion.taskId))
         .limit(1);
-      const taskTitle = taskRows[0]?.title ?? "Tugas";
+      const task = taskRows[0];
+      const taskTitle = task?.title ?? "Tugas";
 
       // Conditional transition: only the first review wins, so a reward can
       // never be credited twice for the same submission.
@@ -1445,6 +2097,34 @@ export const Actions = {
       if (!transitioned[0]) return fail("Pengajuan ini sudah ditinjau sebelumnya.");
 
       if (!args.approve) {
+        // A proof that was already submitted when its campaign got cancelled
+        // had its unit reserved (not refunded yet); rejecting it now returns
+        // that unit to the advertiser exactly once, because this conditional
+        // transition above only succeeds for the first review.
+        if (task?.campaignId) {
+          const campaignRows = await db
+            .select()
+            .from(schema.campaigns)
+            .where(eq(schema.campaigns.id, task.campaignId))
+            .limit(1);
+          const campaign = campaignRows[0];
+          if (campaign && campaign.status === "cancelled") {
+            await db
+              .update(schema.campaigns)
+              .set({
+                refundedAmount: sql`${schema.campaigns.refundedAmount} + ${campaign.unitPrice}`,
+              })
+              .where(eq(schema.campaigns.id, campaign.id));
+            await creditAdvertiser(
+              db,
+              campaign.userId,
+              campaign.unitPrice,
+              "campaign_refund",
+              `Refund 1 unit kampanye ${SERVICES[campaign.serviceKey as ServiceKey]?.label ?? ""} (bukti ditolak)`,
+              campaign.id,
+            );
+          }
+        }
         await notify(
           db,
           owner.id,
@@ -1477,6 +2157,39 @@ export const Actions = {
         "Reward masuk",
         `Rp${completion.reward.toLocaleString("id-ID")} dari "${taskTitle}" masuk ke saldo kamu.`,
       );
+
+      // Campaign progress: an approved proof fulfils one ordered unit.
+      if (task?.campaignId) {
+        const incremented = await db
+          .update(schema.campaigns)
+          .set({ fulfilled: sql`${schema.campaigns.fulfilled} + 1` })
+          .where(
+            and(
+              eq(schema.campaigns.id, task.campaignId),
+              lt(schema.campaigns.fulfilled, schema.campaigns.quantity),
+            ),
+          )
+          .returning();
+        const campaign = incremented[0];
+        if (campaign && campaign.fulfilled >= campaign.quantity && campaign.status === "active") {
+          await db
+            .update(schema.campaigns)
+            .set({ status: "completed", finishedAt: Date.now() })
+            .where(
+              and(eq(schema.campaigns.id, campaign.id), eq(schema.campaigns.status, "active")),
+            );
+          await db
+            .update(schema.tasks)
+            .set({ active: 0 })
+            .where(eq(schema.tasks.id, task.id));
+          await notify(
+            db,
+            campaign.userId,
+            "Kampanye selesai",
+            `Kampanye ${SERVICES[campaign.serviceKey as ServiceKey]?.label ?? ""} terpenuhi ${campaign.fulfilled}/${campaign.quantity}.`,
+          );
+        }
+      }
 
       // Referral bonus: paid exactly once, only after the invited friend's
       // first approved task, and only to an active referrer.
@@ -1632,6 +2345,1057 @@ export const Actions = {
       );
       ctx.invalidateQueries();
       return ok("Penarikan ditolak (Rejected) dan saldo dikembalikan.");
+    },
+  }),
+
+
+  requestTopup: defineAction({
+    description:
+      "Advertiser: requests a manual balance top-up with transfer proof; credited only after admin approval.",
+    request: z.object({
+      token: z.string().max(200),
+      amount: z
+        .number()
+        .int()
+        .min(10000, "Isi saldo minimal Rp10.000")
+        .max(100000000, "Isi saldo maksimal Rp100.000.000"),
+      method: z.enum(["dana", "ovo", "gopay", "bank"]),
+      proof: z
+        .string()
+        .trim()
+        .min(5, "Bukti transfer wajib diisi (tautan bukti atau nomor referensi)")
+        .max(500),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await authUser(db, args.token);
+      if (!user) return fail("Sesi berakhir. Silakan masuk lagi.");
+      const pending = await db
+        .select()
+        .from(schema.advertiserTopups)
+        .where(
+          and(
+            eq(schema.advertiserTopups.userId, user.id),
+            eq(schema.advertiserTopups.status, "pending"),
+          ),
+        );
+      if (pending.length >= 5) {
+        return fail("Kamu masih punya 5 pengajuan isi saldo yang menunggu. Tunggu admin meninjaunya dulu.");
+      }
+      await db.insert(schema.advertiserTopups).values({
+        userId: user.id,
+        amount: args.amount,
+        method: args.method,
+        proof: args.proof,
+        status: "pending",
+        createdAt: Date.now(),
+        reviewedAt: null,
+      });
+      await notify(
+        db,
+        user.id,
+        "Isi saldo diajukan",
+        `Pengajuan isi saldo pengiklan Rp${args.amount.toLocaleString("id-ID")} menunggu persetujuan admin.`,
+      );
+      ctx.invalidateQueries();
+      return ok("Pengajuan isi saldo terkirim. Saldo pengiklan bertambah setelah admin menyetujui bukti transfermu.");
+    },
+  }),
+
+  createOrder: defineAction({
+    description:
+      "Buyer: checks out a manual service order; pays by manual transfer (verified by admin) or from verified advertiser balance.",
+    request: z.object({
+      token: z.string().max(200),
+      serviceId: z.number().int().positive(),
+      targetUrl: z.string().trim().min(8, "Link target wajib diisi").max(500),
+      quantity: z
+        .number()
+        .int()
+        .min(1, "Jumlah minimal 1")
+        .max(1000000, "Jumlah maksimal 1.000.000"),
+      paymentChoice: z.enum(["transfer", "balance"]),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await authUser(db, args.token);
+      if (!user) return fail("Sesi berakhir. Silakan masuk lagi.");
+      await ensureServices(db);
+      const serviceRows = await db
+        .select()
+        .from(schema.services)
+        .where(eq(schema.services.id, args.serviceId))
+        .limit(1);
+      const service = serviceRows[0];
+      if (!service || service.active !== 1) {
+        return fail("Layanan ini tidak tersedia. Pilih layanan lain.");
+      }
+      if (args.quantity < service.minQuantity || args.quantity > service.maxQuantity) {
+        return fail(
+          `Jumlah untuk ${service.name} harus antara ${service.minQuantity.toLocaleString("id-ID")} dan ${service.maxQuantity.toLocaleString("id-ID")}.`,
+        );
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(args.targetUrl);
+      } catch {
+        return fail(
+          `Link target tidak valid. Contoh: ${service.targetHint || "https://…"}`,
+        );
+      }
+      if (parsed.protocol !== "https:") {
+        return fail("Link target harus diawali https://");
+      }
+      if (parsed.username || parsed.password) {
+        return fail("Link target tidak boleh berisi kredensial.");
+      }
+      const hosts = PLATFORM_HOSTS[service.platform] ?? [];
+      if (
+        hosts.length > 0 &&
+        !hosts.some(
+          (host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`),
+        )
+      ) {
+        return fail(
+          `Link target untuk layanan ${PLATFORM_LABELS[service.platform] ?? service.platform} harus dari ${hosts.join(" / ")}. Contoh: ${service.targetHint}`,
+        );
+      }
+      const policyError = taskPolicyError(service.name, args.targetUrl);
+      if (policyError) return fail(policyError);
+      // Price and total are computed server-side from the admin-set price;
+      // the client only sends service/link/quantity/payment choice.
+      const totalPrice = orderTotalPrice(service.pricePer1000, args.quantity);
+      if (totalPrice <= 0) {
+        return fail("Harga layanan ini belum diatur dengan benar. Hubungi admin.");
+      }
+      const myOrders = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.userId, user.id));
+      const unpaid = myOrders.filter(
+        (o) => o.status === "awaiting_payment" || o.status === "awaiting_verification",
+      ).length;
+      if (unpaid >= 10) {
+        return fail(
+          "Kamu masih punya 10 pesanan yang menunggu pembayaran/verifikasi. Selesaikan dulu sebelum membuat pesanan baru.",
+        );
+      }
+      const payFromBalance = args.paymentChoice === "balance";
+      if (payFromBalance) {
+        if (totalPrice > user.advertiserBalance) {
+          return fail(
+            `Saldo pengiklan tidak cukup. Total harga Rp${totalPrice.toLocaleString("id-ID")}, saldo kamu Rp${user.advertiserBalance.toLocaleString("id-ID")}. Pilih transfer manual atau isi saldo dulu.`,
+          );
+        }
+        // Atomic guarded deduction: balance can never go negative. The
+        // balance itself was verified by admin when it was topped up, so a
+        // balance payment counts as verified payment.
+        const deducted = await db
+          .update(schema.users)
+          .set({
+            advertiserBalance: sql`${schema.users.advertiserBalance} - ${totalPrice}`,
+          })
+          .where(
+            and(
+              eq(schema.users.id, user.id),
+              gte(schema.users.advertiserBalance, totalPrice),
+            ),
+          )
+          .returning();
+        if (!deducted[0]) return fail("Saldo pengiklan tidak cukup untuk pesanan ini.");
+      }
+      const now = Date.now();
+      let orderCode = "";
+      for (let i = 0; i < 5; i++) {
+        const candidate = `SB-${now.toString(36).toUpperCase()}${Math.floor(
+          100 + Math.random() * 900,
+        )}`;
+        const clash = await db
+          .select()
+          .from(schema.orders)
+          .where(eq(schema.orders.orderCode, candidate))
+          .limit(1);
+        if (clash.length === 0) {
+          orderCode = candidate;
+          break;
+        }
+      }
+      if (!orderCode) {
+        if (payFromBalance) {
+          await db
+            .update(schema.users)
+            .set({
+              advertiserBalance: sql`${schema.users.advertiserBalance} + ${totalPrice}`,
+            })
+            .where(eq(schema.users.id, user.id));
+        }
+        return fail("Pesanan gagal dibuat, coba lagi.");
+      }
+      let order: OrderRow | undefined;
+      try {
+        const inserted = await db
+          .insert(schema.orders)
+          .values({
+            orderCode,
+            userId: user.id,
+            serviceId: service.id,
+            serviceSlug: service.slug,
+            serviceName: service.name,
+            platform: service.platform,
+            targetUrl: args.targetUrl,
+            quantity: args.quantity,
+            pricePer1000: service.pricePer1000,
+            totalPrice,
+            status: payFromBalance ? "payment_success" : "awaiting_payment",
+            paymentMethod: payFromBalance ? "balance" : null,
+            paymentProof: payFromBalance ? "Saldo pengiklan" : "",
+            paymentSubmittedAt: payFromBalance ? now : null,
+            paymentVerifiedAt: payFromBalance ? now : null,
+            paymentVerifiedBy: null,
+            fulfillmentType: "manual",
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning();
+        order = inserted[0];
+        if (!order) throw new Error("order insert failed");
+        if (payFromBalance) {
+          await db.insert(schema.orderPayments).values({
+            orderId: order.id,
+            userId: user.id,
+            method: "balance",
+            amount: totalPrice,
+            proof: "Saldo pengiklan (sudah terverifikasi saat isi saldo)",
+            status: "verified",
+            verifiedAt: now,
+            createdAt: now,
+            updatedAt: now,
+          });
+          await db.insert(schema.advertiserTransactions).values({
+            userId: user.id,
+            type: "order_charge",
+            amount: -totalPrice,
+            description: `Pesanan ${orderCode} · ${service.name} × ${args.quantity.toLocaleString("id-ID")}`,
+            campaignId: null,
+            orderId: order.id,
+            createdAt: now,
+          });
+        }
+        await recordOrderHistory(
+          db,
+          order.id,
+          null,
+          order.status,
+          user.id,
+          payFromBalance
+            ? "Checkout dibayar dari saldo pengiklan"
+            : "Checkout dibuat, menunggu pembayaran transfer manual",
+        );
+      } catch {
+        if (payFromBalance) {
+          await db
+            .update(schema.users)
+            .set({
+              advertiserBalance: sql`${schema.users.advertiserBalance} + ${totalPrice}`,
+            })
+            .where(eq(schema.users.id, user.id));
+        }
+        if (order) {
+          await db.delete(schema.orders).where(eq(schema.orders.id, order.id));
+        }
+        return fail("Pesanan gagal dibuat, saldo tidak jadi dipotong. Coba lagi.");
+      }
+      await notify(
+        db,
+        user.id,
+        payFromBalance ? "Pembayaran berhasil" : "Pesanan dibuat",
+        payFromBalance
+          ? `Pesanan ${orderCode} (${service.name} × ${args.quantity.toLocaleString("id-ID")}) dibayar dari saldo pengiklan dan menunggu diproses admin.`
+          : `Pesanan ${orderCode} (${service.name} × ${args.quantity.toLocaleString("id-ID")}) menunggu pembayaran Rp${totalPrice.toLocaleString("id-ID")}. Transfer lalu kirim bukti pembayaran di halaman Kampanye.`,
+      );
+      ctx.invalidateQueries();
+      return ok(
+        payFromBalance
+          ? `Pesanan ${orderCode} berhasil dibuat dan dibayar dari saldo pengiklan. Status: Pembayaran Berhasil, menunggu diproses admin.`
+          : `Pesanan ${orderCode} berhasil dibuat. Status: Menunggu Pembayaran. Transfer Rp${totalPrice.toLocaleString("id-ID")} lalu kirim bukti pembayaran pada pesananmu di bawah.`,
+      );
+    },
+  }),
+
+  submitOrderPayment: defineAction({
+    description:
+      "Buyer: submits manual transfer proof for an unpaid order; moves it to awaiting admin verification.",
+    request: z.object({
+      token: z.string().max(200),
+      orderId: z.number().int().positive(),
+      method: z.enum(["dana", "ovo", "gopay", "bank"]),
+      proof: z
+        .string()
+        .trim()
+        .min(5, "Bukti pembayaran wajib diisi (tautan bukti atau nomor referensi)")
+        .max(500),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await authUser(db, args.token);
+      if (!user) return fail("Sesi berakhir. Silakan masuk lagi.");
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId))
+        .limit(1);
+      const order = rows[0];
+      if (!order || order.userId !== user.id) return fail("Pesanan tidak ditemukan.");
+      if (order.status !== "awaiting_payment") {
+        return fail(
+          `Pesanan ini berstatus ${ORDER_STATUS_LABELS[order.status] ?? order.status}, bukti pembayaran tidak bisa dikirim.`,
+        );
+      }
+      const now = Date.now();
+      // Conditional transition: only an unpaid order can enter verification.
+      const transitioned = await db
+        .update(schema.orders)
+        .set({
+          status: "awaiting_verification",
+          paymentMethod: args.method,
+          paymentProof: args.proof,
+          paymentSubmittedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.orders.id, order.id),
+            eq(schema.orders.status, "awaiting_payment"),
+          ),
+        )
+        .returning();
+      if (!transitioned[0]) return fail("Pesanan ini sudah tidak menunggu pembayaran.");
+      try {
+        await db.insert(schema.orderPayments).values({
+          orderId: order.id,
+          userId: user.id,
+          method: args.method,
+          amount: order.totalPrice,
+          proof: args.proof,
+          status: "pending",
+          createdAt: now,
+          updatedAt: now,
+        });
+      } catch {
+        await db
+          .update(schema.orders)
+          .set({ status: "awaiting_payment", updatedAt: Date.now() })
+          .where(eq(schema.orders.id, order.id));
+        return fail("Bukti pembayaran gagal terkirim. Coba lagi.");
+      }
+      await recordOrderHistory(
+        db,
+        order.id,
+        "awaiting_payment",
+        "awaiting_verification",
+        user.id,
+        `Bukti transfer via ${args.method.toUpperCase()} dikirim`,
+      );
+      const admins = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.role, "admin"));
+      for (const admin of admins) {
+        if (admin.id === user.id) continue;
+        await notify(
+          db,
+          admin.id,
+          "Pembayaran pesanan menunggu verifikasi",
+          `Pesanan ${order.orderCode} (${order.serviceName}) Rp${order.totalPrice.toLocaleString("id-ID")} via ${args.method.toUpperCase()} menunggu verifikasi pembayaran.`,
+        );
+      }
+      await notify(
+        db,
+        user.id,
+        "Bukti pembayaran terkirim",
+        `Pesanan ${order.orderCode} berstatus Menunggu Verifikasi. Pesanan diproses setelah admin memverifikasi pembayaranmu.`,
+      );
+      ctx.invalidateQueries();
+      return ok(
+        `Bukti pembayaran pesanan ${order.orderCode} terkirim. Status: Menunggu Verifikasi admin.`,
+      );
+    },
+  }),
+
+  adminVerifyOrderPayment: defineAction({
+    description:
+      "Admin: verifies or rejects a manual order payment; only a verified payment lets the order be processed.",
+    request: z.object({
+      token: z.string().max(200),
+      orderId: z.number().int().positive(),
+      approve: z.boolean(),
+      note: z.string().trim().max(500).default(""),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await authUser(db, args.token);
+      if (!admin || admin.role !== "admin") {
+        return fail("Hanya admin yang bisa memverifikasi pembayaran.");
+      }
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId))
+        .limit(1);
+      const order = rows[0];
+      if (!order) return fail("Pesanan tidak ditemukan.");
+      if (order.status !== "awaiting_verification") {
+        return fail(
+          `Pesanan ini berstatus ${ORDER_STATUS_LABELS[order.status] ?? order.status}, tidak ada pembayaran yang menunggu verifikasi.`,
+        );
+      }
+      const now = Date.now();
+      if (args.approve) {
+        const transitioned = await db
+          .update(schema.orders)
+          .set({
+            status: "payment_success",
+            paymentVerifiedAt: now,
+            paymentVerifiedBy: admin.id,
+            adminNote: args.note || order.adminNote,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(schema.orders.id, order.id),
+              eq(schema.orders.status, "awaiting_verification"),
+            ),
+          )
+          .returning();
+        if (!transitioned[0]) return fail("Pembayaran ini sudah diverifikasi sebelumnya.");
+        await db
+          .update(schema.orderPayments)
+          .set({
+            status: "verified",
+            verifiedBy: admin.id,
+            verifiedAt: now,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(schema.orderPayments.orderId, order.id),
+              eq(schema.orderPayments.status, "pending"),
+            ),
+          );
+        await recordOrderHistory(
+          db,
+          order.id,
+          "awaiting_verification",
+          "payment_success",
+          admin.id,
+          args.note || "Pembayaran diverifikasi admin",
+        );
+        await notify(
+          db,
+          order.userId,
+          "Pembayaran berhasil",
+          `Pembayaran pesanan ${order.orderCode} terverifikasi. Pesananmu akan diproses admin.`,
+        );
+        ctx.invalidateQueries();
+        return ok(
+          `Pembayaran pesanan ${order.orderCode} terverifikasi. Status: Pembayaran Berhasil, pesanan siap diproses.`,
+        );
+      }
+      const transitioned = await db
+        .update(schema.orders)
+        .set({
+          status: "awaiting_payment",
+          paymentProof: "",
+          paymentSubmittedAt: null,
+          adminNote: args.note || order.adminNote,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.orders.id, order.id),
+            eq(schema.orders.status, "awaiting_verification"),
+          ),
+        )
+        .returning();
+      if (!transitioned[0]) return fail("Pembayaran ini sudah ditinjau sebelumnya.");
+      await db
+        .update(schema.orderPayments)
+        .set({ status: "rejected", verifiedBy: admin.id, verifiedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(schema.orderPayments.orderId, order.id),
+            eq(schema.orderPayments.status, "pending"),
+          ),
+        );
+      await recordOrderHistory(
+        db,
+        order.id,
+        "awaiting_verification",
+        "awaiting_payment",
+        admin.id,
+        args.note || "Bukti pembayaran ditolak admin",
+      );
+      await notify(
+        db,
+        order.userId,
+        "Bukti pembayaran ditolak",
+        `Bukti pembayaran pesanan ${order.orderCode} belum valid${args.note ? `: ${args.note}` : ""}. Silakan transfer dan kirim bukti yang benar.`,
+      );
+      ctx.invalidateQueries();
+      return ok(
+        `Bukti pembayaran pesanan ${order.orderCode} ditolak. Pesanan kembali Menunggu Pembayaran.`,
+      );
+    },
+  }),
+
+  adminUpdateOrderStatus: defineAction({
+    description:
+      "Admin: moves a paid order to Sedang Diproses, Selesai, or Gagal (unpaid orders can only be marked Gagal).",
+    request: z.object({
+      token: z.string().max(200),
+      orderId: z.number().int().positive(),
+      status: z.enum(["processing", "completed", "failed"]),
+      note: z.string().trim().max(500).default(""),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await authUser(db, args.token);
+      if (!admin || admin.role !== "admin") {
+        return fail("Hanya admin yang bisa mengubah status pesanan.");
+      }
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId))
+        .limit(1);
+      const order = rows[0];
+      if (!order) return fail("Pesanan tidak ditemukan.");
+      // An order is only processed after its payment is verified; unpaid
+      // orders can merely be closed as Gagal.
+      const allowed: Record<string, string[]> = {
+        awaiting_payment: ["failed"],
+        awaiting_verification: ["failed"],
+        payment_success: ["processing", "completed", "failed"],
+        processing: ["completed", "failed"],
+        completed: [],
+        failed: [],
+        refunded: [],
+      };
+      if (!(allowed[order.status] ?? []).includes(args.status)) {
+        return fail(
+          order.status === "awaiting_payment" || order.status === "awaiting_verification"
+            ? `Pesanan ${order.orderCode} belum dibayar terverifikasi, jadi belum bisa diproses. Verifikasi pembayaran dulu.`
+            : `Pesanan berstatus ${ORDER_STATUS_LABELS[order.status] ?? order.status} tidak bisa diubah ke ${ORDER_STATUS_LABELS[args.status]}.`,
+        );
+      }
+      const now = Date.now();
+      const transitioned = await db
+        .update(schema.orders)
+        .set({
+          status: args.status,
+          adminNote: args.note || order.adminNote,
+          completedAt: args.status === "completed" ? now : order.completedAt,
+          updatedAt: now,
+        })
+        .where(
+          and(eq(schema.orders.id, order.id), eq(schema.orders.status, order.status)),
+        )
+        .returning();
+      if (!transitioned[0]) return fail("Status pesanan sudah berubah. Muat ulang halaman.");
+      if (args.status === "failed" && order.status === "awaiting_verification") {
+        await db
+          .update(schema.orderPayments)
+          .set({ status: "rejected", verifiedBy: admin.id, verifiedAt: now, updatedAt: now })
+          .where(
+            and(
+              eq(schema.orderPayments.orderId, order.id),
+              eq(schema.orderPayments.status, "pending"),
+            ),
+          );
+      }
+      await recordOrderHistory(
+        db,
+        order.id,
+        order.status,
+        args.status,
+        admin.id,
+        args.note,
+      );
+      await notify(
+        db,
+        order.userId,
+        `Pesanan ${ORDER_STATUS_LABELS[args.status]}`,
+        `Pesanan ${order.orderCode} (${order.serviceName} × ${order.quantity.toLocaleString("id-ID")}) sekarang berstatus ${ORDER_STATUS_LABELS[args.status]}.${args.note ? ` Catatan admin: ${args.note}` : ""}`,
+      );
+      ctx.invalidateQueries();
+      return ok(
+        `Pesanan ${order.orderCode} ditandai ${ORDER_STATUS_LABELS[args.status]}.`,
+      );
+    },
+  }),
+
+  adminRefundOrder: defineAction({
+    description:
+      "Admin: manually refunds a verified-payment order to advertiser balance or records an external manual transfer refund.",
+    request: z.object({
+      token: z.string().max(200),
+      orderId: z.number().int().positive(),
+      amount: z
+        .number()
+        .int()
+        .min(1, "Nominal refund minimal Rp1")
+        .max(1000000000, "Nominal refund terlalu besar"),
+      refundMethod: z.enum(["balance", "manual_transfer"]),
+      note: z.string().trim().max(500).default(""),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await authUser(db, args.token);
+      if (!admin || admin.role !== "admin") {
+        return fail("Hanya admin yang bisa melakukan refund.");
+      }
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId))
+        .limit(1);
+      const order = rows[0];
+      if (!order) return fail("Pesanan tidak ditemukan.");
+      if (!order.paymentVerifiedAt) {
+        return fail(
+          "Pembayaran pesanan ini belum terverifikasi, jadi tidak ada dana yang bisa di-refund.",
+        );
+      }
+      const eligible = ["payment_success", "processing", "completed", "failed"];
+      if (!eligible.includes(order.status)) {
+        return fail(
+          `Pesanan berstatus ${ORDER_STATUS_LABELS[order.status] ?? order.status} tidak bisa di-refund.`,
+        );
+      }
+      const maxRefund = order.totalPrice - order.refundAmount;
+      if (args.amount > maxRefund) {
+        return fail(
+          `Nominal refund melebihi total pembayaran pesanan (maksimal Rp${maxRefund.toLocaleString("id-ID")}).`,
+        );
+      }
+      const now = Date.now();
+      // Conditional transition: only the first refund goes through.
+      const transitioned = await db
+        .update(schema.orders)
+        .set({
+          status: "refunded",
+          refundAmount: args.amount,
+          refundMethod: args.refundMethod,
+          refundNote: args.note,
+          refundedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(eq(schema.orders.id, order.id), eq(schema.orders.status, order.status)),
+        )
+        .returning();
+      if (!transitioned[0]) return fail("Pesanan ini sudah di-refund sebelumnya.");
+      if (args.refundMethod === "balance") {
+        await creditAdvertiser(
+          db,
+          order.userId,
+          args.amount,
+          "order_refund",
+          `Refund pesanan ${order.orderCode} · ${order.serviceName}`,
+          null,
+          order.id,
+        );
+      }
+      await recordOrderHistory(
+        db,
+        order.id,
+        order.status,
+        "refunded",
+        admin.id,
+        args.note ||
+          `Refund Rp${args.amount.toLocaleString("id-ID")} via ${
+            args.refundMethod === "balance" ? "saldo pengiklan" : "transfer manual"
+          }`,
+      );
+      await notify(
+        db,
+        order.userId,
+        "Pesanan di-refund",
+        args.refundMethod === "balance"
+          ? `Refund Rp${args.amount.toLocaleString("id-ID")} untuk pesanan ${order.orderCode} masuk ke saldo pengiklan kamu.`
+          : `Refund Rp${args.amount.toLocaleString("id-ID")} untuk pesanan ${order.orderCode} dikirim manual oleh admin.${args.note ? ` Catatan: ${args.note}` : ""}`,
+      );
+      ctx.invalidateQueries();
+      return ok(
+        args.refundMethod === "balance"
+          ? `Refund Rp${args.amount.toLocaleString("id-ID")} untuk pesanan ${order.orderCode} masuk ke saldo pengiklan pengguna.`
+          : `Pesanan ${order.orderCode} ditandai Refund (transfer manual di luar sistem). Pastikan dana sudah dikirim ke pengguna.`,
+      );
+    },
+  }),
+
+  adminCreateService: defineAction({
+    description: "Admin: adds a manual-order service with its price per 1,000 units.",
+    request: z.object({
+      token: z.string().max(200),
+      platform: z.enum(["instagram", "tiktok", "youtube", "telegram"]),
+      name: z.string().trim().min(3, "Nama layanan minimal 3 karakter").max(80),
+      description: z.string().trim().max(500).default(""),
+      pricePer1000: z
+        .number()
+        .int()
+        .min(1000, "Harga per 1.000 minimal Rp1.000")
+        .max(100000000, "Harga per 1.000 maksimal Rp100.000.000"),
+      minQuantity: z.number().int().min(1, "Jumlah minimal minimal 1").max(1000000),
+      maxQuantity: z.number().int().min(1).max(1000000, "Jumlah maksimal 1.000.000"),
+      targetHint: z.string().trim().max(200).default(""),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await authUser(db, args.token);
+      if (!admin || admin.role !== "admin") {
+        return fail("Hanya admin yang bisa menambah layanan.");
+      }
+      if (args.maxQuantity < args.minQuantity) {
+        return fail("Jumlah maksimal harus lebih besar atau sama dengan jumlah minimal.");
+      }
+      await ensureServices(db);
+      const baseSlug =
+        `${args.platform}-${args.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "")}`.slice(0, 60) || `${args.platform}-layanan`;
+      let slug = baseSlug;
+      for (let i = 2; i < 20; i++) {
+        const clash = await db
+          .select()
+          .from(schema.services)
+          .where(eq(schema.services.slug, slug))
+          .limit(1);
+        if (clash.length === 0) break;
+        slug = `${baseSlug}-${i}`;
+      }
+      const all = await db.select().from(schema.services);
+      const now = Date.now();
+      await db.insert(schema.services).values({
+        slug,
+        platform: args.platform,
+        name: args.name,
+        description: args.description,
+        pricePer1000: args.pricePer1000,
+        minQuantity: args.minQuantity,
+        maxQuantity: args.maxQuantity,
+        targetHint: args.targetHint,
+        active: 1,
+        sortOrder: all.length + 1,
+        fulfillmentType: "manual",
+        createdAt: now,
+        updatedAt: now,
+      });
+      ctx.invalidateQueries();
+      return ok(
+        `Layanan ${args.name} ditambahkan dengan harga Rp${args.pricePer1000.toLocaleString("id-ID")} per 1.000.`,
+      );
+    },
+  }),
+
+  adminUpdateService: defineAction({
+    description:
+      "Admin: edits a manual-order service (name, description, price per 1,000, quantity limits, active flag).",
+    request: z.object({
+      token: z.string().max(200),
+      serviceId: z.number().int().positive(),
+      name: z.string().trim().min(3, "Nama layanan minimal 3 karakter").max(80),
+      description: z.string().trim().max(500).default(""),
+      pricePer1000: z
+        .number()
+        .int()
+        .min(1000, "Harga per 1.000 minimal Rp1.000")
+        .max(100000000, "Harga per 1.000 maksimal Rp100.000.000"),
+      minQuantity: z.number().int().min(1, "Jumlah minimal minimal 1").max(1000000),
+      maxQuantity: z.number().int().min(1).max(1000000, "Jumlah maksimal 1.000.000"),
+      targetHint: z.string().trim().max(200).default(""),
+      active: z.boolean(),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await authUser(db, args.token);
+      if (!admin || admin.role !== "admin") {
+        return fail("Hanya admin yang bisa mengatur layanan.");
+      }
+      if (args.maxQuantity < args.minQuantity) {
+        return fail("Jumlah maksimal harus lebih besar atau sama dengan jumlah minimal.");
+      }
+      const rows = await db
+        .select()
+        .from(schema.services)
+        .where(eq(schema.services.id, args.serviceId))
+        .limit(1);
+      if (!rows[0]) return fail("Layanan tidak ditemukan.");
+      await db
+        .update(schema.services)
+        .set({
+          name: args.name,
+          description: args.description,
+          pricePer1000: args.pricePer1000,
+          minQuantity: args.minQuantity,
+          maxQuantity: args.maxQuantity,
+          targetHint: args.targetHint,
+          active: args.active ? 1 : 0,
+          updatedAt: Date.now(),
+        })
+        .where(eq(schema.services.id, args.serviceId));
+      ctx.invalidateQueries();
+      return ok(
+        `Layanan ${args.name} disimpan. Harga Rp${args.pricePer1000.toLocaleString("id-ID")} per 1.000 berlaku untuk pesanan baru; pesanan yang sudah dibuat tidak berubah.`,
+      );
+    },
+  }),
+
+  adminDeleteService: defineAction({
+    description:
+      "Admin: deletes a manual-order service, or deactivates it when orders already reference it.",
+    request: z.object({
+      token: z.string().max(200),
+      serviceId: z.number().int().positive(),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await authUser(db, args.token);
+      if (!admin || admin.role !== "admin") {
+        return fail("Hanya admin yang bisa menghapus layanan.");
+      }
+      const rows = await db
+        .select()
+        .from(schema.services)
+        .where(eq(schema.services.id, args.serviceId))
+        .limit(1);
+      const service = rows[0];
+      if (!service) return fail("Layanan tidak ditemukan.");
+      const referencing = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.serviceId, service.id))
+        .limit(1);
+      if (referencing.length > 0) {
+        await db
+          .update(schema.services)
+          .set({ active: 0, updatedAt: Date.now() })
+          .where(eq(schema.services.id, service.id));
+        ctx.invalidateQueries();
+        return ok(
+          `Layanan ${service.name} dinonaktifkan (tidak tampil untuk pembeli) karena sudah ada riwayat pesanan yang memakainya.`,
+        );
+      }
+      await db.delete(schema.services).where(eq(schema.services.id, service.id));
+      ctx.invalidateQueries();
+      return ok(`Layanan ${service.name} dihapus.`);
+    },
+  }),
+
+  cancelCampaign: defineAction({
+    description:
+      "Cancels an active campaign (owner or admin) and refunds the unfulfilled part to advertiser balance.",
+    request: z.object({
+      token: z.string().max(200),
+      campaignId: z.number().int().positive(),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await authUser(db, args.token);
+      if (!user) return fail("Sesi berakhir. Silakan masuk lagi.");
+      const rows = await db
+        .select()
+        .from(schema.campaigns)
+        .where(eq(schema.campaigns.id, args.campaignId))
+        .limit(1);
+      const campaign = rows[0];
+      if (!campaign) return fail("Kampanye tidak ditemukan.");
+      if (campaign.userId !== user.id && user.role !== "admin") {
+        return fail("Kamu hanya bisa membatalkan kampanyemu sendiri.");
+      }
+      if (campaign.status !== "active") return fail("Kampanye ini sudah tidak aktif.");
+      const taskRows = await db
+        .select()
+        .from(schema.tasks)
+        .where(eq(schema.tasks.campaignId, campaign.id))
+        .limit(1);
+      const task = taskRows[0];
+      let submittedCount = 0;
+      if (task) {
+        const completions = await db
+          .select()
+          .from(schema.completions)
+          .where(eq(schema.completions.taskId, task.id));
+        submittedCount = completions.filter((c) => c.status === "submitted").length;
+      }
+      // Units with proof already submitted stay reserved until admin reviews
+      // them: approved counts as fulfilled, rejected refunds that unit then.
+      const refundUnits = Math.max(
+        0,
+        campaign.quantity - campaign.fulfilled - submittedCount,
+      );
+      const refund = refundUnits * campaign.unitPrice;
+      // Conditional transition: only the first cancel refunds.
+      const transitioned = await db
+        .update(schema.campaigns)
+        .set({
+          status: "cancelled",
+          finishedAt: Date.now(),
+          refundedAmount: sql`${schema.campaigns.refundedAmount} + ${refund}`,
+        })
+        .where(
+          and(eq(schema.campaigns.id, campaign.id), eq(schema.campaigns.status, "active")),
+        )
+        .returning();
+      if (!transitioned[0]) return fail("Kampanye ini sudah dibatalkan sebelumnya.");
+      if (task) {
+        await db
+          .update(schema.tasks)
+          .set({ active: 0 })
+          .where(eq(schema.tasks.id, task.id));
+        // Started-but-not-submitted work ends with the campaign.
+        await db
+          .update(schema.completions)
+          .set({ status: "rejected", reviewedAt: Date.now() })
+          .where(
+            and(
+              eq(schema.completions.taskId, task.id),
+              eq(schema.completions.status, "in_progress"),
+            ),
+          );
+      }
+      if (refund > 0) {
+        await creditAdvertiser(
+          db,
+          campaign.userId,
+          refund,
+          "campaign_refund",
+          `Refund kampanye ${SERVICES[campaign.serviceKey as ServiceKey]?.label ?? ""} (${refundUnits.toLocaleString("id-ID")} unit belum terpenuhi)`,
+          campaign.id,
+        );
+      }
+      await notify(
+        db,
+        campaign.userId,
+        "Kampanye dibatalkan",
+        refund > 0
+          ? `Refund Rp${refund.toLocaleString("id-ID")} untuk bagian yang belum terpenuhi masuk ke saldo pengiklan.`
+          : "Kampanye dibatalkan. Tidak ada sisa yang perlu dikembalikan.",
+      );
+      ctx.invalidateQueries();
+      return ok(
+        refund > 0
+          ? `Kampanye dibatalkan. Refund Rp${refund.toLocaleString("id-ID")} masuk ke saldo pengiklan.`
+          : "Kampanye dibatalkan.",
+      );
+    },
+  }),
+
+  adminReviewTopup: defineAction({
+    description:
+      "Admin: approves or rejects a manual advertiser top-up; approval credits advertiser balance once.",
+    request: z.object({
+      token: z.string().max(200),
+      topupId: z.number().int().positive(),
+      approve: z.boolean(),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await authUser(db, args.token);
+      if (!admin || admin.role !== "admin") return fail("Hanya admin yang bisa meninjau isi saldo.");
+      const rows = await db
+        .select()
+        .from(schema.advertiserTopups)
+        .where(eq(schema.advertiserTopups.id, args.topupId))
+        .limit(1);
+      const topup = rows[0];
+      if (!topup || topup.status !== "pending") return fail("Pengajuan isi saldo tidak ditemukan.");
+      const transitioned = await db
+        .update(schema.advertiserTopups)
+        .set({
+          status: args.approve ? "approved" : "rejected",
+          reviewedAt: Date.now(),
+        })
+        .where(
+          and(
+            eq(schema.advertiserTopups.id, topup.id),
+            eq(schema.advertiserTopups.status, "pending"),
+          ),
+        )
+        .returning();
+      if (!transitioned[0]) return fail("Pengajuan ini sudah ditinjau sebelumnya.");
+      if (args.approve) {
+        await creditAdvertiser(
+          db,
+          topup.userId,
+          topup.amount,
+          "top_up",
+          `Isi saldo pengiklan via ${topup.method.toUpperCase()}`,
+          null,
+        );
+        await notify(
+          db,
+          topup.userId,
+          "Saldo pengiklan bertambah",
+          `Rp${topup.amount.toLocaleString("id-ID")} masuk ke saldo pengiklan kamu.`,
+        );
+        ctx.invalidateQueries();
+        return ok("Isi saldo disetujui, saldo pengiklan pengguna bertambah.");
+      }
+      await notify(
+        db,
+        topup.userId,
+        "Isi saldo ditolak",
+        "Bukti transfer isi saldo pengiklan belum valid. Hubungi admin lewat Support bila ini keliru.",
+      );
+      ctx.invalidateQueries();
+      return ok("Isi saldo ditolak.");
+    },
+  }),
+
+  adminUpdateTopupInstructions: defineAction({
+    description:
+      "Admin: sets the manual payment instructions (transfer destination) shown for order payments and balance top-ups.",
+    request: z.object({
+      token: z.string().max(200),
+      topupInstructions: z.string().trim().max(1000),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await authUser(db, args.token);
+      if (!admin || admin.role !== "admin") return fail("Hanya admin yang bisa mengubah pengaturan.");
+      const existing = await getSettingsRow(db);
+      if (existing) {
+        await db
+          .update(schema.settings)
+          .set({ topupInstructions: args.topupInstructions })
+          .where(eq(schema.settings.id, 1));
+      } else {
+        await db.insert(schema.settings).values({
+          id: 1,
+          minWithdraw: DEFAULT_MIN_WITHDRAW,
+          topupInstructions: args.topupInstructions,
+        });
+      }
+      ctx.invalidateQueries();
+      return ok(
+        args.topupInstructions
+          ? "Petunjuk pembayaran disimpan dan ditampilkan di halaman Kampanye untuk pembayaran pesanan dan isi saldo."
+          : "Petunjuk pembayaran dikosongkan.",
+      );
     },
   }),
 

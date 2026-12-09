@@ -26,6 +26,7 @@ ListTodo,
 Lock,
 LogOut,
 Mail,
+Megaphone,
 Moon,
 Plus,
 ReceiptText,
@@ -67,6 +68,7 @@ type Page =
   | "referral"
   | "profile"
   | "transactions"
+  | "campaigns"
   | "faq"
   | "support"
   | "terms"
@@ -78,6 +80,7 @@ const PLATFORMS = [
   { id: "tiktok", label: "TikTok", color: "#25F4EE", soft: "rgba(37,244,238,0.14)" },
   { id: "youtube", label: "YouTube", color: "#FF0033", soft: "rgba(255,0,51,0.10)" },
   { id: "telegram", label: "Telegram", color: "#229ED9", soft: "rgba(34,158,217,0.12)" },
+  { id: "website", label: "Situs Web", color: "#8b5cf6", soft: "rgba(139,92,246,0.12)" },
 ] as const;
 
 function platformMeta(id: string) {
@@ -182,6 +185,15 @@ function PlatformIcon({ platform, size = 22 }: { platform: string; size?: number
       </svg>
     );
   }
+  if (platform === "website") {
+    return (
+      <svg {...common}>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M3 12h18" />
+        <path d="M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z" />
+      </svg>
+    );
+  }
   // TikTok: stylised musical note
   return (
     <svg {...common}>
@@ -257,6 +269,7 @@ function StatusBadge({ status }: { status: string }) {
     open: { label: "Menunggu balasan", cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400" },
     answered: { label: "Sudah dibalas", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },
     closed: { label: "Ditutup", cls: "bg-zinc-500/15 text-zinc-500" },
+    cancelled: { label: "Dibatalkan", cls: "bg-rose-500/15 text-rose-600 dark:text-rose-400" },
   };
   const item = map[status] ?? { label: status, cls: "bg-zinc-500/15 text-zinc-500" };
   return (
@@ -309,6 +322,12 @@ function TaskCard({ ctx, task }: { ctx: Ctx; task: Task }) {
           {task.popular === 1 && (
             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--accent)]">
               <Flame size={11} /> Populer
+            </span>
+          )}
+          {task.campaignId !== null && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--accent)]">
+              <Megaphone size={11} /> Kampanye
+              {task.quotaLeft !== null ? ` · sisa ${task.quotaLeft}` : ""}
             </span>
           )}
         </div>
@@ -437,6 +456,14 @@ function faqs(minWithdraw: number, referralBonus: number) {
     a: "Belum ada reset kata sandi otomatis lewat email. Buka halaman Support, pilih subjek \u201cPermintaan reset kata sandi\u201d, dan tulis email akunmu. Admin akan memverifikasi kepemilikan akun lalu membantu reset kata sandi secara manual.",
   },
   {
+    q: "Bagaimana cara menjadi pengiklan dan memesan layanan?",
+    a: "Masuk ke akunmu, beralih ke sisi Pengiklan, lalu tekan Pesan Layanan: pilih platform (Instagram, TikTok, YouTube, atau Telegram), pilih jenis layanan, masukkan link target, dan tentukan jumlahnya. Harga dihitung otomatis. Checkout bisa dibayar transfer manual (DANA, OVO, GoPay, atau bank) lalu kirim bukti pembayaran, atau dari saldo pengiklan yang sudah terverifikasi. Pesanan diproses admin setelah pembayaran terverifikasi.",
+  },
+  {
+    q: "Apa saja status pesanan pengiklan?",
+    a: "Menunggu Pembayaran (baru checkout, belum transfer), Menunggu Verifikasi (bukti pembayaran terkirim), Pembayaran Berhasil (terverifikasi admin), Sedang Diproses, lalu Selesai, Gagal, atau Refund. Bila pesanan gagal setelah pembayaran terverifikasi, admin dapat melakukan refund manual ke saldo pengiklan atau transfer manual.",
+  },
+  {
     q: "Apa itu level dan XP?",
     a: "Setiap tugas yang disetujui memberi XP. Makin banyak XP, makin tinggi level kamu — level ditampilkan sebagai badge di dashboard dan profil.",
   },
@@ -525,7 +552,15 @@ function LegalPage({ ctx, kind }: { ctx: Ctx; kind: "terms" | "privacy" }) {
             ],
           },
           {
-            title: "6. Perubahan layanan",
+            title: "6. Pengiklan dan pesanan layanan",
+            body: [
+              "Pengguna dapat beralih ke sisi Pengiklan dan memesan layanan Instagram, TikTok, YouTube, dan Telegram dengan memasukkan link target dan jumlah pembelian. Total harga dihitung otomatis dari harga per 1.000 yang diatur admin. Pembayaran dilakukan manual lewat DANA, OVO, GoPay, atau transfer bank, atau dari saldo pengiklan yang terpisah dari saldo pekerja. Belum ada pembayaran otomatis/payment gateway.",
+              "Pesanan berstatus Menunggu Pembayaran, lalu Menunggu Verifikasi setelah bukti pembayaran dikirim. Pesanan baru diproses setelah admin memverifikasi pembayaran (Pembayaran Berhasil), kemudian Sedang Diproses, dan berakhir Selesai, Gagal, atau Refund. Saldo dan status pembayaran tidak berubah tanpa verifikasi yang valid. Isi saldo pengiklan juga manual dan bertambah hanya setelah admin menyetujui bukti transfer.",
+              "Refund dilakukan manual oleh admin untuk pembayaran yang sudah terverifikasi, ke saldo pengiklan atau transfer manual. Link target harus milik/diizinkan oleh pengiklan serta tidak melanggar kebijakan platform tujuan.",
+            ],
+          },
+          {
+            title: "7. Perubahan layanan",
             body: [
               "Daftar tugas, reward, dan minimum penarikan dapat berubah mengikuti pengaturan admin. Perubahan penting akan ditampilkan di website. Melanjutkan penggunaan layanan setelah perubahan berarti kamu menyetujui ketentuan terbaru.",
             ],
@@ -536,7 +571,7 @@ function LegalPage({ ctx, kind }: { ctx: Ctx; kind: "terms" | "privacy" }) {
             title: "1. Data yang kami kumpulkan",
             body: [
               "Data akun: nama, email, dan kata sandi yang disimpan dalam bentuk hash (bukan teks asli). Data aktivitas: tugas yang dikerjakan, bukti pengerjaan (misalnya username), saldo, transaksi, referral, dan notifikasi.",
-              "Data penarikan: metode, nama pemilik, dan nomor e-wallet/bank tujuan yang kamu isi saat mengajukan penarikan. Data Support: nama, email, subjek, dan isi pesan yang kamu kirim.",
+              "Data penarikan: metode, nama pemilik, dan nomor e-wallet/bank tujuan yang kamu isi saat mengajukan penarikan. Data pengiklan: pesanan layanan, link target, saldo pengiklan, dan bukti pembayaran/transfer yang kamu kirim. Data Support: nama, email, subjek, dan isi pesan yang kamu kirim.",
             ],
           },
           {
@@ -588,7 +623,7 @@ function LegalPage({ ctx, kind }: { ctx: Ctx; kind: "terms" | "privacy" }) {
         ))}
         <section>
           <h2 className="font-display text-lg font-bold">
-            {kind === "terms" ? "7. Kontak" : "6. Kontak"}
+            {kind === "terms" ? "8. Kontak" : "6. Kontak"}
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
             Pertanyaan tentang {kind === "terms" ? "ketentuan ini" : "privasi"} dapat dikirim lewat{" "}
@@ -659,7 +694,7 @@ function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; o
               Kerjakan tugas sosial media, <span className="grad-text">kumpulkan reward-nya.</span>
             </h1>
             <p className="mt-4 max-w-lg text-base leading-relaxed text-[var(--dim)] sm:text-lg">
-              Follow, like, subscribe, dan join grup dari empat platform favoritmu. Setiap tugas
+              Follow, like, subscribe, join grup, dan kunjungi situs dari platform favoritmu. Setiap tugas
               selesai yang terverifikasi menambah saldo yang bisa kamu tarik ke e-wallet atau bank.
             </p>
             <div className="mt-7 flex flex-wrap gap-3">
@@ -730,7 +765,7 @@ function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; o
         <section className="grid grid-cols-2 gap-3 pb-14 lg:grid-cols-4">
           {[
             { icon: <ListTodo size={20} />, value: `${tasks.length} tugas`, label: "Aktif saat ini" },
-            { icon: <Sparkles size={20} />, value: "4 platform", label: "IG · TikTok · YT · Telegram" },
+            { icon: <Sparkles size={20} />, value: "5 platform", label: "IG · TikTok · YT · Telegram · Situs" },
             { icon: <Coins size={20} />, value: minReward > 0 ? `Mulai ${fmtRp(minReward)}` : "Reward tunai", label: "Per tugas selesai" },
             { icon: <Wallet size={20} />, value: `Mulai ${fmtRp(ctx.state.settings.minWithdraw)}`, label: "Minimal penarikan" },
           ].map((s) => (
@@ -758,7 +793,7 @@ function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; o
                 step: "2",
                 icon: <Target size={22} />,
                 title: "Kerjakan tugas",
-                body: "Pilih tugas Instagram, TikTok, YouTube, atau Telegram, kerjakan sesuai instruksi, lalu kirim bukti username kamu.",
+                body: "Pilih tugas Instagram, TikTok, YouTube, Telegram, atau kunjungan situs, kerjakan sesuai instruksi, lalu kirim bukti username kamu.",
               },
               {
                 step: "3",
@@ -783,14 +818,14 @@ function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; o
 
         <section className="pb-14">
           <SectionTitle
-            title="Empat platform, satu dompet"
+            title="Platform tugas, satu dompet"
             action={
               <button type="button" onClick={() => ctx.go("tasks")} className="text-sm font-bold text-[var(--accent)]">
                 Semua tugas →
               </button>
             }
           />
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
             {PLATFORMS.map((p) => {
               const list = tasks.filter((t) => t.platform === p.id);
               const max = list.length ? Math.max(...list.map((t) => t.reward)) : 0;
@@ -822,6 +857,49 @@ function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; o
             </div>
           </section>
         )}
+
+        <section className="pb-14">
+          <SectionTitle
+            title="Untuk pengiklan"
+            action={
+              <button type="button" onClick={() => ctx.go("register")} className="text-sm font-bold text-[var(--accent)]">
+                Pesan layanan →
+              </button>
+            }
+          />
+          <div className="card p-6">
+            <p className="max-w-2xl text-sm leading-relaxed text-[var(--dim)]">
+              Pesan layanan Instagram, TikTok, YouTube, dan Telegram: pilih layanan, masukkan link
+              target, dan tentukan jumlahnya. Harga dihitung otomatis, pembayaran manual
+              diverifikasi admin, lalu pesanan diproses.
+            </p>
+            <ul className="mt-5 grid gap-3 sm:grid-cols-2">
+              {ctx.state.services.map((service) => {
+                const meta = platformMeta(service.platform);
+                return (
+                  <li key={service.id} className="flex items-center gap-3 rounded-2xl border border-[var(--border)] p-4">
+                    <span
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                      style={{ background: meta.soft, color: meta.color }}
+                    >
+                      <PlatformIcon platform={service.platform} size={20} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-bold">{service.name}</span>
+                      <span className="block text-xs text-[var(--dim)]">per 1.000</span>
+                    </span>
+                    <span className="font-display text-sm font-extrabold text-[var(--accent)]">
+                      {fmtRp(service.pricePer1000)}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            <button type="button" onClick={() => ctx.go("register")} className="btn-primary mt-5">
+              <Megaphone size={17} /> Daftar & Pesan Layanan
+            </button>
+          </div>
+        </section>
 
         <section className="grad mb-14 rounded-[28px] p-8 text-center text-white sm:p-12">
           <h2 className="font-display text-3xl font-extrabold">Siap mengubah scroll jadi saldo?</h2>
@@ -1396,17 +1474,17 @@ function MyTasksPage({ ctx }: { ctx: Ctx }) {
         <div className="mt-5 flex flex-col gap-3">
           {rows.map((c) => {
             const task = taskById.get(c.taskId);
-            const meta = platformMeta(task?.platform ?? "instagram");
+            const meta = platformMeta(task?.platform ?? c.platform);
             return (
               <article key={c.id} className="card flex flex-wrap items-center gap-4 p-5">
                 <span
                   className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl"
                   style={{ background: meta.soft, color: meta.color }}
                 >
-                  <PlatformIcon platform={task?.platform ?? "instagram"} size={24} />
+                  <PlatformIcon platform={task?.platform ?? c.platform} size={24} />
                 </span>
                 <div className="min-w-[180px] flex-1">
-                  <h3 className="font-display font-bold">{task?.title ?? "Tugas"}</h3>
+                  <h3 className="font-display font-bold">{task?.title ?? c.taskTitle}</h3>
                   <p className="text-sm text-[var(--dim)]">
                     {meta.label} · dimulai {fmtDate(c.createdAt)}
                     {c.submittedAt ? ` · bukti dikirim ${fmtDateTime(c.submittedAt)}` : ""}
@@ -2245,9 +2323,889 @@ function SupportPage({ ctx, initialSubject = "" }: { ctx: Ctx; initialSubject?: 
   );
 }
 
+function CampaignStatusBadge({ status }: { status: string }) {
+  const map: Record<string, { label: string; cls: string }> = {
+    active: { label: "Aktif", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },
+    completed: { label: "Selesai", cls: "bg-violet-500/15 text-violet-600 dark:text-violet-400" },
+    cancelled: { label: "Dibatalkan", cls: "bg-rose-500/15 text-rose-600 dark:text-rose-400" },
+  };
+  const item = map[status] ?? { label: status, cls: "bg-zinc-500/15 text-zinc-500" };
+  return (
+    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-bold ${item.cls}`}>
+      {item.label}
+    </span>
+  );
+}
+
+const ORDER_STATUS_META: Record<string, { label: string; cls: string }> = {
+  awaiting_payment: {
+    label: "Menunggu Pembayaran",
+    cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+  },
+  awaiting_verification: {
+    label: "Menunggu Verifikasi",
+    cls: "bg-violet-500/15 text-violet-600 dark:text-violet-400",
+  },
+  payment_success: {
+    label: "Pembayaran Berhasil",
+    cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+  },
+  processing: {
+    label: "Sedang Diproses",
+    cls: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
+  },
+  completed: { label: "Selesai", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },
+  failed: { label: "Gagal", cls: "bg-rose-500/15 text-rose-600 dark:text-rose-400" },
+  refunded: { label: "Refund", cls: "bg-zinc-500/15 text-zinc-500 dark:text-zinc-400" },
+};
+
+function OrderStatusBadge({ status }: { status: string }) {
+  const item = ORDER_STATUS_META[status] ?? {
+    label: status,
+    cls: "bg-zinc-500/15 text-zinc-500",
+  };
+  return (
+    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-bold ${item.cls}`}>
+      {item.label}
+    </span>
+  );
+}
+
+function paymentMethodLabel(method: string | null): string {
+  if (!method) return "-";
+  if (method === "balance") return "Saldo pengiklan";
+  if (method === "bank") return "Transfer bank";
+  return method.toUpperCase();
+}
+
+type Order = State["orders"][number];
+
+function OrderHistoryList({ order }: { order: Order }) {
+  if (!order.history.length) return null;
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer font-semibold text-[var(--dim)] hover:text-[var(--accent)]">
+        Riwayat status
+      </summary>
+      <ul className="mt-2 flex flex-col gap-1.5 border-l-2 border-[var(--border)] pl-4">
+        {order.history.map((h, i) => (
+          <li key={i} className="text-xs text-[var(--dim)]">
+            <strong className="text-[var(--text)]">
+              {ORDER_STATUS_META[h.toStatus]?.label ?? h.toStatus}
+            </strong>{" "}
+            · {fmtDateTime(h.createdAt)}
+            {h.note ? <span className="block">{h.note}</span> : null}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function CampaignsPage({ ctx }: { ctx: Ctx }) {
+  const user = ctx.user as AppUser;
+  const services = ctx.state.services;
+  const [showCreate, setShowCreate] = useState(false);
+  const [showTopup, setShowTopup] = useState(false);
+  const [platform, setPlatform] = useState("instagram");
+  const [serviceId, setServiceId] = useState<number | null>(null);
+  const [targetUrl, setTargetUrl] = useState("");
+  const [quantity, setQuantity] = useState("100");
+  const [paymentChoice, setPaymentChoice] = useState<"transfer" | "balance">("transfer");
+  const [busy, setBusy] = useState(false);
+  const [topupAmount, setTopupAmount] = useState("");
+  const [topupMethod, setTopupMethod] = useState<"dana" | "ovo" | "gopay" | "bank">("dana");
+  const [topupProof, setTopupProof] = useState("");
+  const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
+  const [proofDrafts, setProofDrafts] = useState<
+    Record<number, { method: "dana" | "ovo" | "gopay" | "bank"; proof: string }>
+  >({});
+
+  const platformServices = services.filter((s) => s.platform === platform);
+  const service = platformServices.find((s) => s.id === serviceId) ?? platformServices[0];
+  const quantityNum = Math.max(0, Number(quantity.replace(/[^0-9]/g, "")) || 0);
+  const totalPrice = service ? Math.ceil((service.pricePer1000 * quantityNum) / 1000) : 0;
+  const balanceAfter = user.advertiserBalance - totalPrice;
+  const instructions = ctx.state.settings.topupInstructions;
+
+  async function checkout(e: FormEvent) {
+    e.preventDefault();
+    if (!service) return ctx.toast("Pilih layanan dulu.", "error");
+    if (!/^https:\/\//i.test(targetUrl.trim())) {
+      return ctx.toast("Link target wajib diisi dan harus diawali https://", "error");
+    }
+    if (quantityNum < service.minQuantity || quantityNum > service.maxQuantity) {
+      return ctx.toast(
+        `Jumlah untuk ${service.name} harus antara ${service.minQuantity.toLocaleString("id-ID")} dan ${service.maxQuantity.toLocaleString("id-ID")}.`,
+        "error",
+      );
+    }
+    if (paymentChoice === "balance" && totalPrice > user.advertiserBalance) {
+      return ctx.toast(
+        "Saldo pengiklan tidak cukup. Pilih transfer manual atau isi saldo dulu.",
+        "error",
+      );
+    }
+    setBusy(true);
+    const result = await ctx.run(() =>
+      api.createOrder({
+        token: ctx.token,
+        serviceId: service.id,
+        targetUrl: targetUrl.trim(),
+        quantity: quantityNum,
+        paymentChoice,
+      }),
+    );
+    setBusy(false);
+    if (result.success) {
+      setTargetUrl("");
+      setShowCreate(false);
+    }
+  }
+
+  async function submitProof(order: Order) {
+    const draft = proofDrafts[order.id] ?? { method: "dana" as const, proof: "" };
+    if (draft.proof.trim().length < 5) {
+      return ctx.toast(
+        "Bukti pembayaran wajib diisi (tautan bukti atau nomor referensi).",
+        "error",
+      );
+    }
+    setBusy(true);
+    const result = await ctx.run(() =>
+      api.submitOrderPayment({
+        token: ctx.token,
+        orderId: order.id,
+        method: draft.method,
+        proof: draft.proof.trim(),
+      }),
+    );
+    setBusy(false);
+    if (result.success) {
+      setProofDrafts((d) => ({ ...d, [order.id]: { method: draft.method, proof: "" } }));
+    }
+  }
+
+  async function requestTopup(e: FormEvent) {
+    e.preventDefault();
+    const amount = Number(topupAmount.replace(/[^0-9]/g, "")) || 0;
+    if (amount < 10000) return ctx.toast("Isi saldo minimal Rp10.000.", "error");
+    if (topupProof.trim().length < 5) {
+      return ctx.toast("Bukti transfer wajib diisi (tautan bukti atau nomor referensi).", "error");
+    }
+    setBusy(true);
+    const result = await ctx.run(() =>
+      api.requestTopup({
+        token: ctx.token,
+        amount,
+        method: topupMethod,
+        proof: topupProof.trim(),
+      }),
+    );
+    setBusy(false);
+    if (result.success) {
+      setTopupAmount("");
+      setTopupProof("");
+      setShowTopup(false);
+    }
+  }
+
+  return (
+    <div className="fade-up">
+      <div className="flex items-center gap-3">
+        <span className="grad flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-white">
+          <Megaphone size={21} />
+        </span>
+        <div>
+          <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Kampanye</h1>
+          <p className="text-sm text-[var(--dim)]">
+            Sisi Pengiklan: pesan layanan Instagram, TikTok, YouTube, dan Telegram. Pembayaran
+            manual diverifikasi admin, lalu pesanan diproses.
+          </p>
+        </div>
+      </div>
+
+      <section className="grad mt-6 rounded-[28px] p-6 text-white sm:p-8" aria-label="Saldo pengiklan">
+        <p className="text-sm font-semibold text-white/85">Saldo pengiklan</p>
+        <p className="mt-1 font-display text-4xl font-extrabold">{fmtRp(user.advertiserBalance)}</p>
+        <p className="mt-1 text-sm text-white/85">
+          Terpisah dari saldo pekerja ({fmtRp(user.balance)}). Bisa dipakai membayar pesanan;
+          refund ke saldo juga masuk ke sini.
+        </p>
+        <div className="mt-5 flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setShowCreate((v) => !v);
+              setShowTopup(false);
+            }}
+            aria-expanded={showCreate}
+            className="inline-flex items-center gap-2 rounded-2xl bg-white px-5 py-3 font-display text-sm font-extrabold text-[#c2187a] shadow-xl transition hover:-translate-y-0.5"
+          >
+            <Plus size={17} /> Pesan Layanan
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowTopup((v) => !v);
+              setShowCreate(false);
+            }}
+            aria-expanded={showTopup}
+            className="inline-flex items-center gap-2 rounded-2xl border border-white/50 px-5 py-3 font-display text-sm font-extrabold text-white transition hover:bg-white/10"
+          >
+            <Wallet size={17} /> Isi saldo
+          </button>
+        </div>
+      </section>
+
+      {showCreate && (
+        <form onSubmit={checkout} className="card mt-6 p-6">
+          <SectionTitle title="Pesan layanan" />
+          <fieldset>
+            <legend className="mb-2 text-sm font-bold">1. Pilih platform</legend>
+            <div className="flex flex-wrap gap-2">
+              {PLATFORMS.filter((p) => p.id !== "website").map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-pressed={platform === p.id}
+                  onClick={() => {
+                    setPlatform(p.id);
+                    setServiceId(null);
+                  }}
+                  className={`chip ${platform === p.id ? "chip-active" : ""}`}
+                >
+                  <PlatformIcon platform={p.id} size={16} /> {p.label}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+
+          <fieldset className="mt-5">
+            <legend className="mb-2 text-sm font-bold">2. Pilih jenis layanan</legend>
+            {platformServices.length ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {platformServices.map((s) => {
+                  const meta = platformMeta(s.platform);
+                  const selected = service?.id === s.id;
+                  return (
+                    <label
+                      key={s.id}
+                      className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition ${
+                        selected
+                          ? "border-[var(--accent)] bg-[var(--soft)]"
+                          : "border-[var(--border)] hover:border-[var(--accent)]"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="order-service"
+                        value={s.id}
+                        checked={selected}
+                        onChange={() => setServiceId(s.id)}
+                        className="mt-1 h-4 w-4 shrink-0 accent-[#f72585]"
+                        aria-label={`Layanan ${s.name}`}
+                      />
+                      <span
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                        style={{ background: meta.soft, color: meta.color }}
+                      >
+                        <PlatformIcon platform={s.platform} size={20} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-bold">{s.name}</span>
+                        {s.description && (
+                          <span className="mt-0.5 block text-xs leading-relaxed text-[var(--dim)]">
+                            {s.description}
+                          </span>
+                        )}
+                        <span className="mt-1 block text-xs font-semibold text-[var(--dim)]">
+                          {fmtRp(s.pricePer1000)} / 1.000 · jumlah {s.minQuantity.toLocaleString("id-ID")}–
+                          {s.maxQuantity.toLocaleString("id-ID")}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="rounded-xl bg-[var(--soft)] px-4 py-3 text-sm text-[var(--dim)]">
+                Belum ada layanan {platformMeta(platform).label} yang tersedia. Pilih platform
+                lain atau hubungi admin lewat Support.
+              </p>
+            )}
+          </fieldset>
+
+          {service && (
+            <>
+              <div className="mt-5 grid gap-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label htmlFor="order-target" className="mb-1.5 block text-sm font-bold">
+                    3. Link target (wajib)
+                  </label>
+                  <input
+                    id="order-target"
+                    aria-label="Link target pesanan"
+                    className="input"
+                    value={targetUrl}
+                    onChange={(e) => setTargetUrl(e.target.value)}
+                    placeholder={service.targetHint || "https://…"}
+                    inputMode="url"
+                    {...FIELDS.createOrder.targetUrl}
+                  />
+                  <p className="mt-1.5 text-xs text-[var(--dim)]">
+                    Profil untuk pengikut, postingan/video untuk suka, channel untuk subscribe,
+                    grup/channel untuk anggota Telegram. Pastikan akun tidak diprivat.
+                  </p>
+                </div>
+                <div>
+                  <label htmlFor="order-quantity" className="mb-1.5 block text-sm font-bold">
+                    4. Jumlah pembelian
+                  </label>
+                  <input
+                    id="order-quantity"
+                    aria-label="Jumlah pembelian"
+                    {...FIELDS.createOrder.quantity}
+                    type="text"
+                    inputMode="numeric"
+                    className="input"
+                    value={quantity}
+                    onChange={(e) => setQuantity(e.target.value.replace(/[^0-9]/g, ""))}
+                  />
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {[100, 500, 1000, 5000].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className="chip !px-3 !py-1 text-xs"
+                        aria-label={`Jumlah ${n.toLocaleString("id-ID")}`}
+                        onClick={() => setQuantity(String(n))}
+                      >
+                        {n.toLocaleString("id-ID")}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-1.5 text-xs text-[var(--dim)]">
+                    Minimal {service.minQuantity.toLocaleString("id-ID")}, maksimal{" "}
+                    {service.maxQuantity.toLocaleString("id-ID")}.
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[var(--soft)] p-4 text-sm" aria-live="polite">
+                  <p className="flex justify-between gap-3">
+                    <span className="text-[var(--dim)]">Layanan</span>
+                    <strong className="text-right">{service.name}</strong>
+                  </p>
+                  <p className="mt-1 flex justify-between gap-3">
+                    <span className="text-[var(--dim)]">Harga per 1.000</span>
+                    <strong>{fmtRp(service.pricePer1000)}</strong>
+                  </p>
+                  <p className="mt-1 flex justify-between gap-3">
+                    <span className="text-[var(--dim)]">Jumlah</span>
+                    <strong>{quantityNum.toLocaleString("id-ID")}</strong>
+                  </p>
+                  <p className="mt-1 flex justify-between gap-3">
+                    <span className="text-[var(--dim)]">Total harga</span>
+                    <strong className="font-display text-base text-[var(--accent)]">
+                      {fmtRp(totalPrice)}
+                    </strong>
+                  </p>
+                </div>
+              </div>
+
+              <fieldset className="mt-5">
+                <legend className="mb-2 text-sm font-bold">5. Metode pembayaran</legend>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label
+                    className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition ${
+                      paymentChoice === "transfer"
+                        ? "border-[var(--accent)] bg-[var(--soft)]"
+                        : "border-[var(--border)] hover:border-[var(--accent)]"
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="order-payment"
+                      value="transfer"
+                      checked={paymentChoice === "transfer"}
+                      onChange={() => setPaymentChoice("transfer")}
+                      className="mt-1 h-4 w-4 shrink-0 accent-[#f72585]"
+                      aria-label="Bayar transfer manual"
+                    />
+                    <span>
+                      <span className="block text-sm font-bold">Transfer manual</span>
+                      <span className="mt-0.5 block text-xs leading-relaxed text-[var(--dim)]">
+                        DANA, OVO, GoPay, atau transfer bank. Setelah checkout, transfer lalu
+                        kirim bukti pembayaran; admin memverifikasi sebelum pesanan diproses.
+                      </span>
+                    </span>
+                  </label>
+                  <label
+                    className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition ${
+                      paymentChoice === "balance"
+                        ? "border-[var(--accent)] bg-[var(--soft)]"
+                        : "border-[var(--border)] hover:border-[var(--accent)]"
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="order-payment"
+                      value="balance"
+                      checked={paymentChoice === "balance"}
+                      onChange={() => setPaymentChoice("balance")}
+                      className="mt-1 h-4 w-4 shrink-0 accent-[#f72585]"
+                      aria-label="Bayar dari saldo pengiklan"
+                    />
+                    <span>
+                      <span className="block text-sm font-bold">Saldo pengiklan</span>
+                      <span className="mt-0.5 block text-xs leading-relaxed text-[var(--dim)]">
+                        Saldo kamu {fmtRp(user.advertiserBalance)}
+                        {paymentChoice === "balance"
+                          ? balanceAfter < 0
+                            ? `, kurang ${fmtRp(balanceAfter)} untuk pesanan ini.`
+                            : `, tersisa ${fmtRp(balanceAfter)} setelah checkout.`
+                          : ". Langsung Pembayaran Berhasil karena saldo sudah terverifikasi saat isi saldo."}
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
+
+              {paymentChoice === "balance" && totalPrice > user.advertiserBalance && (
+                <p
+                  role="alert"
+                  className="mt-4 rounded-xl bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-600 dark:text-rose-400"
+                >
+                  Saldo pengiklan tidak cukup untuk total {fmtRp(totalPrice)}. Pilih transfer
+                  manual atau isi saldo dulu.
+                </p>
+              )}
+              <p className="mt-4 text-sm text-[var(--dim)]">
+                Alur pesanan: Menunggu Pembayaran → Menunggu Verifikasi → Pembayaran Berhasil →
+                Sedang Diproses → Selesai. Pesanan baru diproses setelah pembayaran terverifikasi
+                admin.
+              </p>
+              <button
+                type="submit"
+                disabled={busy || (paymentChoice === "balance" && totalPrice > user.advertiserBalance)}
+                className="btn-primary mt-5"
+              >
+                <ReceiptText size={17} /> {busy ? "Memproses…" : `Checkout · ${fmtRp(totalPrice)}`}
+              </button>
+            </>
+          )}
+        </form>
+      )}
+
+      {showTopup && (
+        <form onSubmit={requestTopup} className="card mt-6 p-6">
+          <SectionTitle title="Isi saldo pengiklan" />
+          <div className="rounded-2xl bg-[var(--soft)] p-4 text-sm leading-relaxed">
+            {instructions ? (
+              <p className="whitespace-pre-line">{instructions}</p>
+            ) : (
+              <p>
+                Tujuan transfer belum ditampilkan admin. Hubungi admin lewat halaman Support untuk
+                tujuan transfer sebelum mengajukan isi saldo, lalu kirim bukti transfernya di sini.
+              </p>
+            )}
+            <p className="mt-2 text-[var(--dim)]">
+              Isi saldo masih manual (belum ada pembayaran otomatis). Saldo pengiklan bertambah
+              hanya setelah admin menyetujui bukti transfermu.
+            </p>
+          </div>
+          <div className="mt-5 grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="topup-amount" className="mb-1.5 block text-sm font-bold">
+                Nominal (Rp)
+              </label>
+              <input
+                id="topup-amount"
+                aria-label="Nominal isi saldo"
+                {...FIELDS.requestTopup.amount}
+                type="text"
+                inputMode="numeric"
+                className="input"
+                value={topupAmount}
+                onChange={(e) => setTopupAmount(e.target.value.replace(/[^0-9]/g, ""))}
+                placeholder="Contoh: 50000"
+              />
+              <p className="mt-1.5 text-xs text-[var(--dim)]">Minimal Rp10.000.</p>
+            </div>
+            <div>
+              <label htmlFor="topup-method" className="mb-1.5 block text-sm font-bold">
+                Metode transfer
+              </label>
+              <select
+                id="topup-method"
+                aria-label="Metode transfer isi saldo"
+                className="input"
+                value={topupMethod}
+                onChange={(e) => setTopupMethod(e.target.value as typeof topupMethod)}
+              >
+                <option value="dana">DANA</option>
+                <option value="ovo">OVO</option>
+                <option value="gopay">GoPay</option>
+                <option value="bank">Transfer bank</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="topup-proof" className="mb-1.5 block text-sm font-bold">
+                Bukti transfer
+              </label>
+              <input
+                id="topup-proof"
+                aria-label="Bukti transfer isi saldo"
+                className="input"
+                value={topupProof}
+                onChange={(e) => setTopupProof(e.target.value)}
+                placeholder="Tautan bukti transfer atau nomor referensi"
+                {...FIELDS.requestTopup.proof}
+              />
+            </div>
+          </div>
+          <button type="submit" disabled={busy} className="btn-primary mt-5">
+            <Wallet size={17} /> {busy ? "Mengirim…" : "Ajukan Isi Saldo"}
+          </button>
+        </form>
+      )}
+
+      {ctx.state.topups.length > 0 && (
+        <section className="card mt-6 p-6">
+          <SectionTitle title="Pengajuan isi saldo saya" />
+          <ul className="flex flex-col gap-3">
+            {ctx.state.topups.map((t) => (
+              <li key={t.id} className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--border)] p-4">
+                <div className="min-w-[200px] flex-1">
+                  <p className="font-display font-bold">
+                    {fmtRp(t.amount)} via {t.method.toUpperCase()}
+                  </p>
+                  <p className="break-all text-xs text-[var(--dim)]">
+                    {fmtDateTime(t.createdAt)} · bukti: {t.proof}
+                  </p>
+                </div>
+                <StatusBadge status={t.status} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="mt-8">
+        <SectionTitle title="Pesanan saya" />
+        {ctx.state.orders.length ? (
+          <div className="grid gap-4 lg:grid-cols-2">
+            {ctx.state.orders.map((order) => {
+              const meta = platformMeta(order.platform);
+              const draft = proofDrafts[order.id] ?? { method: "dana" as const, proof: "" };
+              return (
+                <article key={order.id} className="card fade-up flex flex-col gap-3 p-5">
+                  <div className="flex items-start justify-between gap-3">
+                    <span
+                      className="flex h-12 w-12 items-center justify-center rounded-2xl"
+                      style={{ background: meta.soft, color: meta.color }}
+                    >
+                      <PlatformIcon platform={order.platform} size={24} />
+                    </span>
+                    <OrderStatusBadge status={order.status} />
+                  </div>
+                  <div>
+                    <h3 className="font-display text-base font-bold">{order.serviceName}</h3>
+                    <p className="text-xs font-semibold text-[var(--dim)]">
+                      {order.orderCode} · {meta.label} · {fmtDateTime(order.createdAt)}
+                    </p>
+                    <a
+                      href={order.targetUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-1 flex items-center gap-1 break-all text-sm font-semibold text-[var(--accent)] hover:underline"
+                    >
+                      {order.targetUrl} <ExternalLink size={13} className="shrink-0" />
+                    </a>
+                  </div>
+                  <dl className="grid grid-cols-2 gap-2 text-sm">
+                    <div className="rounded-xl bg-[var(--soft)] p-3">
+                      <dt className="text-xs text-[var(--dim)]">Jumlah</dt>
+                      <dd className="font-display font-extrabold">
+                        {order.quantity.toLocaleString("id-ID")}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl bg-[var(--soft)] p-3">
+                      <dt className="text-xs text-[var(--dim)]">Total harga</dt>
+                      <dd className="font-display font-extrabold">{fmtRp(order.totalPrice)}</dd>
+                    </div>
+                    <div className="rounded-xl bg-[var(--soft)] p-3">
+                      <dt className="text-xs text-[var(--dim)]">Harga / 1.000</dt>
+                      <dd className="font-display font-extrabold">{fmtRp(order.pricePer1000)}</dd>
+                    </div>
+                    <div className="rounded-xl bg-[var(--soft)] p-3">
+                      <dt className="text-xs text-[var(--dim)]">Pembayaran</dt>
+                      <dd className="font-display font-extrabold">
+                        {paymentMethodLabel(order.paymentMethod)}
+                      </dd>
+                    </div>
+                  </dl>
+                  {order.adminNote && (
+                    <p className="rounded-xl bg-[var(--soft)] px-4 py-3 text-sm">
+                      <strong>Catatan admin:</strong> {order.adminNote}
+                    </p>
+                  )}
+                  {order.status === "refunded" && (
+                    <p className="rounded-xl bg-[var(--soft)] px-4 py-3 text-sm">
+                      Refund {fmtRp(order.refundAmount)} via{" "}
+                      {order.refundMethod === "balance"
+                        ? "saldo pengiklan"
+                        : "transfer manual"}
+                      {order.refundNote ? ` · ${order.refundNote}` : ""}
+                    </p>
+                  )}
+                  {order.status === "awaiting_payment" && (
+                    <div className="rounded-2xl border border-[var(--border)] p-4">
+                      <p className="font-display text-sm font-bold">
+                        Bayar {fmtRp(order.totalPrice)} lalu kirim bukti pembayaran
+                      </p>
+                      <div className="mt-2 rounded-xl bg-[var(--soft)] p-3 text-sm leading-relaxed">
+                        {instructions ? (
+                          <p className="whitespace-pre-line">{instructions}</p>
+                        ) : (
+                          <p>
+                            Tujuan transfer belum ditampilkan admin. Hubungi admin lewat halaman
+                            Support untuk tujuan transfer, lalu kirim bukti pembayaranmu di sini.
+                          </p>
+                        )}
+                      </div>
+                      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <label
+                            htmlFor={`pay-method-${order.id}`}
+                            className="mb-1.5 block text-sm font-bold"
+                          >
+                            Metode pembayaran
+                          </label>
+                          <select
+                            id={`pay-method-${order.id}`}
+                            aria-label={`Metode pembayaran pesanan ${order.orderCode}`}
+                            className="input"
+                            value={draft.method}
+                            onChange={(e) =>
+                              setProofDrafts((d) => ({
+                                ...d,
+                                [order.id]: {
+                                  ...draft,
+                                  method: e.target.value as typeof draft.method,
+                                },
+                              }))
+                            }
+                          >
+                            <option value="dana">DANA</option>
+                            <option value="ovo">OVO</option>
+                            <option value="gopay">GoPay</option>
+                            <option value="bank">Transfer bank</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label
+                            htmlFor={`pay-proof-${order.id}`}
+                            className="mb-1.5 block text-sm font-bold"
+                          >
+                            Bukti pembayaran
+                          </label>
+                          <input
+                            id={`pay-proof-${order.id}`}
+                            aria-label={`Bukti pembayaran pesanan ${order.orderCode}`}
+                            className="input"
+                            value={draft.proof}
+                            onChange={(e) =>
+                              setProofDrafts((d) => ({
+                                ...d,
+                                [order.id]: { ...draft, proof: e.target.value },
+                              }))
+                            }
+                            placeholder="Tautan bukti atau nomor referensi"
+                            {...FIELDS.submitOrderPayment.proof}
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        className="btn-primary mt-4 !px-4 !py-2 text-sm"
+                        aria-label={`Kirim bukti pembayaran pesanan ${order.orderCode}`}
+                        onClick={() => void submitProof(order)}
+                      >
+                        <ReceiptText size={15} /> Kirim Bukti Pembayaran
+                      </button>
+                    </div>
+                  )}
+                  {order.status === "awaiting_verification" && (
+                    <p className="rounded-xl bg-violet-500/10 px-4 py-3 text-sm font-semibold text-violet-600 dark:text-violet-400">
+                      Bukti pembayaran via {paymentMethodLabel(order.paymentMethod)} sudah
+                      terkirim
+                      {order.paymentSubmittedAt
+                        ? ` (${fmtDateTime(order.paymentSubmittedAt)})`
+                        : ""}
+                      . Pesanan diproses setelah admin memverifikasi pembayaran.
+                    </p>
+                  )}
+                  <OrderHistoryList order={order} />
+                </article>
+              );
+            })}
+          </div>
+        ) : (
+          <EmptyState
+            icon={<Megaphone size={24} />}
+            title="Belum ada pesanan"
+            body="Pilih layanan Instagram, TikTok, YouTube, atau Telegram, masukkan link target dan jumlah, lalu checkout. Pembayaran manual diverifikasi admin sebelum pesanan diproses."
+            action={
+              <button
+                type="button"
+                onClick={() => setShowCreate(true)}
+                className="btn-primary mt-3"
+              >
+                <Plus size={17} /> Pesan Layanan
+              </button>
+            }
+          />
+        )}
+      </section>
+
+      {ctx.state.campaigns.length > 0 && (
+        <section className="mt-8">
+          <SectionTitle title="Kampanye lama saya" />
+          <p className="mb-4 text-sm text-[var(--dim)]">
+            Kampanye dari sistem sebelumnya. Kampanye aktif tetap berjalan sampai selesai, atau
+            bisa dibatalkan untuk refund bagian yang belum terpenuhi.
+          </p>
+          <div className="grid gap-4 lg:grid-cols-2">
+            {ctx.state.campaigns.map((c) => {
+              const meta = platformMeta(c.platform);
+              const pct = c.quantity > 0 ? Math.round((c.fulfilled / c.quantity) * 100) : 0;
+              const refundEstimate = Math.max(0, (c.quantity - c.fulfilled) * c.unitPrice);
+              return (
+                <article key={c.id} className="card fade-up flex flex-col gap-3 p-5">
+                  <div className="flex items-start justify-between gap-3">
+                    <span
+                      className="flex h-12 w-12 items-center justify-center rounded-2xl"
+                      style={{ background: meta.soft, color: meta.color }}
+                    >
+                      <PlatformIcon platform={c.platform} size={24} />
+                    </span>
+                    <CampaignStatusBadge status={c.status} />
+                  </div>
+                  <div>
+                    <h3 className="font-display text-base font-bold">{c.serviceLabel}</h3>
+                    <a
+                      href={c.targetUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-0.5 flex items-center gap-1 break-all text-sm font-semibold text-[var(--accent)] hover:underline"
+                    >
+                      {c.targetUrl} <ExternalLink size={13} className="shrink-0" />
+                    </a>
+                    <p className="mt-1 text-xs text-[var(--dim)]">
+                      Dibuat {fmtDateTime(c.createdAt)}
+                      {c.finishedAt ? ` · selesai/dibatalkan ${fmtDateTime(c.finishedAt)}` : ""}
+                    </p>
+                  </div>
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between text-sm font-semibold">
+                      <span>
+                        {c.fulfilled.toLocaleString("id-ID")} / {c.quantity.toLocaleString("id-ID")} terpenuhi
+                      </span>
+                      <span className="text-[var(--dim)]">{pct}%</span>
+                    </div>
+                    <ProgressBar pct={pct} />
+                  </div>
+                  <dl className="grid grid-cols-2 gap-2 text-sm">
+                    <div className="rounded-xl bg-[var(--soft)] p-3">
+                      <dt className="text-xs text-[var(--dim)]">Total biaya</dt>
+                      <dd className="font-display font-extrabold">{fmtRp(c.totalCost)}</dd>
+                    </div>
+                    <div className="rounded-xl bg-[var(--soft)] p-3">
+                      <dt className="text-xs text-[var(--dim)]">Sudah dikembalikan</dt>
+                      <dd className="font-display font-extrabold">{fmtRp(c.refundedAmount)}</dd>
+                    </div>
+                  </dl>
+                  {c.status === "active" &&
+                    (confirmCancelId === c.id ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="w-full text-sm font-semibold">
+                          Batalkan kampanye ini? Bagian belum terpenuhi (perkiraan {fmtRp(refundEstimate)})
+                          kembali ke saldo pengiklan. Bukti yang sudah terkirim tetap ditinjau admin.
+                        </p>
+                        <button
+                          type="button"
+                          className="btn-primary !px-4 !py-2 text-sm"
+                          onClick={async () => {
+                            const result = await ctx.run(() =>
+                              api.cancelCampaign({ token: ctx.token, campaignId: c.id }),
+                            );
+                            if (result.success) setConfirmCancelId(null);
+                          }}
+                        >
+                          Ya, batalkan & refund
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-ghost !px-4 !py-2 text-sm"
+                          onClick={() => setConfirmCancelId(null)}
+                        >
+                          Kembali
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-ghost self-start !px-4 !py-2 text-sm"
+                        onClick={() => setConfirmCancelId(c.id)}
+                      >
+                        <CircleX size={15} /> Batalkan & refund sisa
+                      </button>
+                    ))}
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {ctx.state.advertiserTransactions.length > 0 && (
+        <section className="card mt-6 p-6">
+          <SectionTitle title="Riwayat saldo pengiklan" />
+          <ul className="divide-y divide-[var(--border)]">
+            {ctx.state.advertiserTransactions.map((t) => (
+              <li key={t.id} className="flex items-center gap-3 py-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--soft)] text-[var(--accent)]">
+                  {t.type === "top_up" ? (
+                    <Wallet size={18} />
+                  ) : t.type === "campaign_refund" || t.type === "order_refund" ? (
+                    <Coins size={18} />
+                  ) : (
+                    <Megaphone size={18} />
+                  )}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold">{t.description}</p>
+                  <p className="text-xs text-[var(--dim)]">{fmtDateTime(t.createdAt)}</p>
+                </div>
+                <span
+                  className={`font-display text-sm font-extrabold ${t.amount >= 0 ? "text-emerald-500" : "text-rose-500"}`}
+                >
+                  {t.amount >= 0 ? "+" : "−"}
+                  {fmtRp(t.amount)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
 function AdminPage({ ctx }: { ctx: Ctx }) {
   const admin = ctx.state.admin;
-  const [platform, setPlatform] = useState<"instagram" | "tiktok" | "youtube" | "telegram">("instagram");
+  const [platform, setPlatform] = useState<"instagram" | "tiktok" | "youtube" | "telegram" | "website">("instagram");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [reward, setReward] = useState("750");
@@ -2264,6 +3222,39 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
   const [supportEmailInput, setSupportEmailInput] = useState<string>(() => ctx.state.settings.supportEmail);
   const [userSearch, setUserSearch] = useState("");
   const [txFilter, setTxFilter] = useState("all");
+  const [orderFilter, setOrderFilter] = useState("all");
+  const [orderNotes, setOrderNotes] = useState<Record<number, string>>({});
+  const [confirmRefundId, setConfirmRefundId] = useState<number | null>(null);
+  const [refundDrafts, setRefundDrafts] = useState<
+    Record<number, { amount: string; method: "balance" | "manual_transfer"; note: string }>
+  >({});
+  const [serviceDrafts, setServiceDrafts] = useState<
+    Record<
+      number,
+      {
+        name: string;
+        description: string;
+        pricePer1000: string;
+        minQuantity: string;
+        maxQuantity: string;
+        targetHint: string;
+        active: boolean;
+      }
+    >
+  >({});
+  const [confirmDeleteServiceId, setConfirmDeleteServiceId] = useState<number | null>(null);
+  const [newServicePlatform, setNewServicePlatform] = useState<
+    "instagram" | "tiktok" | "youtube" | "telegram"
+  >("instagram");
+  const [newServiceName, setNewServiceName] = useState("");
+  const [newServiceDescription, setNewServiceDescription] = useState("");
+  const [newServicePrice, setNewServicePrice] = useState("");
+  const [newServiceMin, setNewServiceMin] = useState("10");
+  const [newServiceMax, setNewServiceMax] = useState("100000");
+  const [newServiceHint, setNewServiceHint] = useState("");
+  const [topupInstructionsInput, setTopupInstructionsInput] = useState<string>(
+    () => ctx.state.settings.topupInstructions,
+  );
 
   if (!admin) {
     return (
@@ -2365,6 +3356,60 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
   const filteredTx = admin.recentTransactions.filter(
     (t) => txFilter === "all" || t.type === txFilter,
   );
+  const filteredOrders = admin.orders.filter(
+    (o) => orderFilter === "all" || o.status === orderFilter,
+  );
+
+  function serviceDraftFor(service: State["services"][number]) {
+    return (
+      serviceDrafts[service.id] ?? {
+        name: service.name,
+        description: service.description,
+        pricePer1000: String(service.pricePer1000),
+        minQuantity: String(service.minQuantity),
+        maxQuantity: String(service.maxQuantity),
+        targetHint: service.targetHint,
+        active: service.active === 1,
+      }
+    );
+  }
+
+  async function createService(e: FormEvent) {
+    e.preventDefault();
+    const price = Number(newServicePrice) || 0;
+    const minQ = Number(newServiceMin) || 0;
+    const maxQ = Number(newServiceMax) || 0;
+    if (newServiceName.trim().length < 3) {
+      return ctx.toast("Nama layanan minimal 3 karakter.", "error");
+    }
+    if (price < 1000) return ctx.toast("Harga per 1.000 minimal Rp1.000.", "error");
+    if (minQ < 1 || maxQ < minQ) {
+      return ctx.toast(
+        "Jumlah maksimal harus lebih besar atau sama dengan jumlah minimal.",
+        "error",
+      );
+    }
+    setBusy(true);
+    const result = await ctx.run(() =>
+      api.adminCreateService({
+        token: ctx.token,
+        platform: newServicePlatform,
+        name: newServiceName.trim(),
+        description: newServiceDescription.trim(),
+        pricePer1000: price,
+        minQuantity: minQ,
+        maxQuantity: maxQ,
+        targetHint: newServiceHint.trim(),
+      }),
+    );
+    setBusy(false);
+    if (result.success) {
+      setNewServiceName("");
+      setNewServiceDescription("");
+      setNewServicePrice("");
+      setNewServiceHint("");
+    }
+  }
 
   return (
     <div className="fade-up">
@@ -2663,6 +3708,908 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
         )}
       </section>
 
+
+      <section className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Statistik pesanan">
+        {[
+          { label: "Total pesanan", value: String(admin.orderStats.totalOrders) },
+          { label: "Menunggu Pembayaran", value: String(admin.orderStats.awaitingPayment) },
+          { label: "Menunggu Verifikasi", value: String(admin.orderStats.awaitingVerification) },
+          { label: "Sedang Diproses", value: String(admin.orderStats.processing) },
+          { label: "Pesanan Selesai", value: String(admin.orderStats.completed) },
+          { label: "Nilai pesanan terbayar", value: fmtRp(admin.orderStats.paidValue) },
+          { label: "Total refund pesanan", value: fmtRp(admin.orderStats.totalRefunded) },
+          { label: "Isi saldo Pending", value: `${admin.pendingTopups.length} · ${fmtRp(admin.campaignStats.pendingTopupTotal)}` },
+          { label: "Total saldo pengiklan", value: fmtRp(admin.campaignStats.totalAdvertiserBalance) },
+          { label: "Kampanye lama aktif / total", value: `${admin.campaignStats.activeCampaigns}/${admin.campaignStats.totalCampaigns}` },
+        ].map((stat) => (
+          <div key={stat.label} className="card p-5">
+            <p className="font-display text-2xl font-extrabold">{stat.value}</p>
+            <p className="text-sm text-[var(--dim)]">{stat.label}</p>
+          </div>
+        ))}
+      </section>
+
+      <section className="card mt-6 p-6">
+        <SectionTitle
+          title={`Kelola pesanan (${admin.orders.length})`}
+          action={
+            <label className="flex items-center gap-2 text-sm font-semibold text-[var(--dim)]">
+              Status
+              <select
+                aria-label="Filter status pesanan"
+                value={orderFilter}
+                onChange={(e) => setOrderFilter(e.target.value)}
+                className="input !w-auto !py-2 text-sm"
+              >
+                <option value="all">Semua status</option>
+                {Object.entries(ORDER_STATUS_META).map(([value, meta]) => (
+                  <option key={value} value={value}>
+                    {meta.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          }
+        />
+        <p className="mb-4 text-sm text-[var(--dim)]">
+          Pesanan diproses manual: verifikasi pembayaran dulu, baru ubah status ke Sedang
+          Diproses, lalu Selesai atau Gagal. Refund hanya untuk pembayaran yang sudah
+          terverifikasi.
+        </p>
+        {filteredOrders.length ? (
+          <ul className="flex flex-col gap-3">
+            {filteredOrders.map((order) => {
+              const meta = platformMeta(order.platform);
+              const note = orderNotes[order.id] ?? "";
+              const refundDraft = refundDrafts[order.id] ?? {
+                amount: String(order.totalPrice),
+                method: "balance" as const,
+                note: "",
+              };
+              const refundable =
+                order.paymentVerifiedAt !== null &&
+                ["payment_success", "processing", "completed", "failed"].includes(order.status);
+              return (
+                <li key={order.id} className="rounded-2xl border border-[var(--border)] p-4">
+                  <div className="flex flex-wrap items-start gap-3">
+                    <span
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                      style={{ background: meta.soft, color: meta.color }}
+                    >
+                      <PlatformIcon platform={order.platform} size={20} />
+                    </span>
+                    <div className="min-w-[220px] flex-1">
+                      <p className="flex flex-wrap items-center gap-2 font-display text-sm font-bold">
+                        {order.serviceName} <OrderStatusBadge status={order.status} />
+                      </p>
+                      <p className="text-xs text-[var(--dim)]">
+                        {order.orderCode} · {order.userName} ({order.userEmail}) ·{" "}
+                        {fmtDateTime(order.createdAt)}
+                      </p>
+                      <p className="mt-1 break-all text-sm">
+                        Link target:{" "}
+                        <a
+                          href={order.targetUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-semibold text-[var(--accent)] hover:underline"
+                        >
+                          {order.targetUrl}
+                        </a>
+                      </p>
+                      <p className="mt-1 text-sm text-[var(--dim)]">
+                        Jumlah {order.quantity.toLocaleString("id-ID")} · harga{" "}
+                        {fmtRp(order.pricePer1000)}/1.000 · total{" "}
+                        <strong className="text-[var(--text)]">{fmtRp(order.totalPrice)}</strong>
+                      </p>
+                      <p className="mt-1 break-all text-sm text-[var(--dim)]">
+                        Pembayaran: {paymentMethodLabel(order.paymentMethod)}
+                        {order.paymentProof ? (
+                          <>
+                            {" · bukti: "}
+                            {/^https?:\/\//i.test(order.paymentProof) ? (
+                              <a
+                                href={order.paymentProof}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-semibold text-[var(--accent)] hover:underline"
+                              >
+                                {order.paymentProof}
+                              </a>
+                            ) : (
+                              <strong className="text-[var(--text)]">{order.paymentProof}</strong>
+                            )}
+                          </>
+                        ) : null}
+                        {order.paymentVerifiedAt
+                          ? ` · terverifikasi ${fmtDateTime(order.paymentVerifiedAt)}`
+                          : ""}
+                      </p>
+                      {order.adminNote && (
+                        <p className="mt-1 text-sm text-[var(--dim)]">
+                          Catatan admin: {order.adminNote}
+                        </p>
+                      )}
+                      {order.status === "refunded" && (
+                        <p className="mt-1 text-sm text-[var(--dim)]">
+                          Refund {fmtRp(order.refundAmount)} via{" "}
+                          {order.refundMethod === "balance"
+                            ? "saldo pengiklan"
+                            : "transfer manual"}
+                          {order.refundNote ? ` · ${order.refundNote}` : ""}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-3">
+                    <OrderHistoryList order={order} />
+                  </div>
+
+                  {(order.status === "awaiting_verification" ||
+                    order.status === "awaiting_payment" ||
+                    order.status === "payment_success" ||
+                    order.status === "processing") && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <input
+                        aria-label={`Catatan admin pesanan ${order.orderCode}`}
+                        className="input min-w-[200px] flex-1 !py-2 text-sm"
+                        value={note}
+                        onChange={(e) =>
+                          setOrderNotes((d) => ({ ...d, [order.id]: e.target.value }))
+                        }
+                        placeholder="Catatan admin (opsional, terlihat pembeli)"
+                        {...FIELDS.adminUpdateOrderStatus.note}
+                      />
+                      {order.status === "awaiting_verification" && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-primary !px-4 !py-2 text-sm"
+                            aria-label={`Verifikasi pembayaran pesanan ${order.orderCode}`}
+                            onClick={() =>
+                              ctx.run(() =>
+                                api.adminVerifyOrderPayment({
+                                  token: ctx.token,
+                                  orderId: order.id,
+                                  approve: true,
+                                  note: note.trim(),
+                                }),
+                              )
+                            }
+                          >
+                            <BadgeCheck size={15} /> Verifikasi Pembayaran
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost !px-4 !py-2 text-sm"
+                            aria-label={`Tolak bukti pembayaran pesanan ${order.orderCode}`}
+                            onClick={() =>
+                              ctx.run(() =>
+                                api.adminVerifyOrderPayment({
+                                  token: ctx.token,
+                                  orderId: order.id,
+                                  approve: false,
+                                  note: note.trim(),
+                                }),
+                              )
+                            }
+                          >
+                            <CircleX size={15} /> Tolak Bukti
+                          </button>
+                        </>
+                      )}
+                      {order.status === "payment_success" && (
+                        <button
+                          type="button"
+                          className="btn-primary !px-4 !py-2 text-sm"
+                          aria-label={`Proses pesanan ${order.orderCode}`}
+                          onClick={() =>
+                            ctx.run(() =>
+                              api.adminUpdateOrderStatus({
+                                token: ctx.token,
+                                orderId: order.id,
+                                status: "processing",
+                                note: note.trim(),
+                              }),
+                            )
+                          }
+                        >
+                          <Clock size={15} /> Sedang Diproses
+                        </button>
+                      )}
+                      {(order.status === "payment_success" || order.status === "processing") && (
+                        <button
+                          type="button"
+                          className="btn-ghost !px-4 !py-2 text-sm"
+                          aria-label={`Tandai selesai pesanan ${order.orderCode}`}
+                          onClick={() =>
+                            ctx.run(() =>
+                              api.adminUpdateOrderStatus({
+                                token: ctx.token,
+                                orderId: order.id,
+                                status: "completed",
+                                note: note.trim(),
+                              }),
+                            )
+                          }
+                        >
+                          <Check size={15} /> Tandai Selesai
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn-ghost !px-4 !py-2 text-sm"
+                        aria-label={`Tandai gagal pesanan ${order.orderCode}`}
+                        onClick={() =>
+                          ctx.run(() =>
+                            api.adminUpdateOrderStatus({
+                              token: ctx.token,
+                              orderId: order.id,
+                              status: "failed",
+                              note: note.trim(),
+                            }),
+                          )
+                        }
+                      >
+                        <CircleX size={15} /> Tandai Gagal
+                      </button>
+                    </div>
+                  )}
+
+                  {refundable &&
+                    (confirmRefundId === order.id ? (
+                      <div className="mt-3 rounded-2xl bg-[var(--soft)] p-4">
+                        <p className="font-display text-sm font-bold">
+                          Refund manual pesanan {order.orderCode}
+                        </p>
+                        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                          <div>
+                            <label
+                              htmlFor={`refund-amount-${order.id}`}
+                              className="mb-1.5 block text-sm font-bold"
+                            >
+                              Nominal refund (Rp)
+                            </label>
+                            <input
+                              id={`refund-amount-${order.id}`}
+                              aria-label={`Nominal refund pesanan ${order.orderCode}`}
+                              {...FIELDS.adminRefundOrder.amount}
+                              type="text"
+                              inputMode="numeric"
+                              className="input !py-2 text-sm"
+                              value={refundDraft.amount}
+                              onChange={(e) =>
+                                setRefundDrafts((d) => ({
+                                  ...d,
+                                  [order.id]: {
+                                    ...refundDraft,
+                                    amount: e.target.value.replace(/[^0-9]/g, ""),
+                                  },
+                                }))
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor={`refund-method-${order.id}`}
+                              className="mb-1.5 block text-sm font-bold"
+                            >
+                              Tujuan refund
+                            </label>
+                            <select
+                              id={`refund-method-${order.id}`}
+                              aria-label={`Tujuan refund pesanan ${order.orderCode}`}
+                              className="input !py-2 text-sm"
+                              value={refundDraft.method}
+                              onChange={(e) =>
+                                setRefundDrafts((d) => ({
+                                  ...d,
+                                  [order.id]: {
+                                    ...refundDraft,
+                                    method: e.target.value as typeof refundDraft.method,
+                                  },
+                                }))
+                              }
+                            >
+                              <option value="balance">Saldo pengiklan</option>
+                              <option value="manual_transfer">Transfer manual (di luar sistem)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label
+                              htmlFor={`refund-note-${order.id}`}
+                              className="mb-1.5 block text-sm font-bold"
+                            >
+                              Catatan refund
+                            </label>
+                            <input
+                              id={`refund-note-${order.id}`}
+                              aria-label={`Catatan refund pesanan ${order.orderCode}`}
+                              className="input !py-2 text-sm"
+                              value={refundDraft.note}
+                              onChange={(e) =>
+                                setRefundDrafts((d) => ({
+                                  ...d,
+                                  [order.id]: { ...refundDraft, note: e.target.value },
+                                }))
+                              }
+                              placeholder="Contoh: pesanan tidak bisa diproses"
+                              {...FIELDS.adminRefundOrder.note}
+                            />
+                          </div>
+                        </div>
+                        <p className="mt-2 text-xs text-[var(--dim)]">
+                          Maksimal {fmtRp(order.totalPrice)}. Refund ke saldo pengiklan langsung
+                          masuk saldo pengguna; transfer manual berarti kamu mengirim dana sendiri
+                          di luar sistem lalu mencatatnya di sini.
+                        </p>
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            className="btn-primary !px-4 !py-2 text-sm"
+                            aria-label={`Konfirmasi refund pesanan ${order.orderCode}`}
+                            onClick={async () => {
+                              const amount = Number(refundDraft.amount) || 0;
+                              if (amount < 1) return ctx.toast("Nominal refund wajib diisi.", "error");
+                              if (amount > order.totalPrice) {
+                                return ctx.toast(
+                                  `Nominal refund maksimal ${fmtRp(order.totalPrice)}.`,
+                                  "error",
+                                );
+                              }
+                              const result = await ctx.run(() =>
+                                api.adminRefundOrder({
+                                  token: ctx.token,
+                                  orderId: order.id,
+                                  amount,
+                                  refundMethod: refundDraft.method,
+                                  note: refundDraft.note.trim(),
+                                }),
+                              );
+                              if (result.success) setConfirmRefundId(null);
+                            }}
+                          >
+                            <Coins size={15} /> Ya, Refund Manual
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost !px-4 !py-2 text-sm"
+                            onClick={() => setConfirmRefundId(null)}
+                          >
+                            Kembali
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-ghost mt-3 !px-4 !py-2 text-sm"
+                        aria-label={`Refund pesanan ${order.orderCode}`}
+                        onClick={() => setConfirmRefundId(order.id)}
+                      >
+                        <Coins size={15} /> Refund Manual
+                      </button>
+                    ))}
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">
+            {admin.orders.length
+              ? "Tidak ada pesanan pada status ini."
+              : "Belum ada pesanan dari pembeli."}
+          </p>
+        )}
+      </section>
+
+      <section className="card mt-6 p-6">
+        <SectionTitle title={`Isi saldo pengiklan Pending (${admin.pendingTopups.length})`} />
+        <p className="mb-4 text-sm text-[var(--dim)]">
+          Periksa bukti transfer dulu. Saldo pengiklan pengguna bertambah hanya setelah kamu menyetujui.
+        </p>
+        {admin.pendingTopups.length ? (
+          <ul className="flex flex-col gap-3">
+            {admin.pendingTopups.map((t) => (
+              <li key={t.id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-[var(--border)] p-4">
+                <div className="min-w-[220px] flex-1">
+                  <p className="font-display font-bold">
+                    {fmtRp(t.amount)} via {t.method.toUpperCase()}
+                  </p>
+                  <p className="text-sm text-[var(--dim)]">
+                    {t.userName} ({t.userEmail}) · {fmtDateTime(t.createdAt)}
+                  </p>
+                  <p className="break-all text-sm">
+                    Bukti:{" "}
+                    {/^https?:\/\//i.test(t.proof) ? (
+                      <a href={t.proof} target="_blank" rel="noreferrer" className="font-semibold text-[var(--accent)] hover:underline">
+                        {t.proof}
+                      </a>
+                    ) : (
+                      <strong>{t.proof}</strong>
+                    )}
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="btn-primary !px-4 !py-2 text-sm"
+                    onClick={() =>
+                      ctx.run(() => api.adminReviewTopup({ token: ctx.token, topupId: t.id, approve: true }))
+                    }
+                  >
+                    <Check size={15} /> Setujui
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost !px-4 !py-2 text-sm"
+                    onClick={() =>
+                      ctx.run(() => api.adminReviewTopup({ token: ctx.token, topupId: t.id, approve: false }))
+                    }
+                  >
+                    <CircleX size={15} /> Tolak
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">Tidak ada pengajuan isi saldo yang menunggu.</p>
+        )}
+      </section>
+
+      <section className="card mt-6 p-6">
+        <SectionTitle title="Layanan & harga (per 1.000)" />
+        <p className="mb-4 text-sm text-[var(--dim)]">
+          Layanan yang bisa dipesan pembeli di halaman Kampanye. Total harga pesanan dihitung
+          otomatis dari harga per 1.000 × jumlah ÷ 1.000 (dibulatkan ke atas). Perubahan harga
+          hanya berlaku untuk pesanan baru. Layanan yang sudah pernah dipesan akan dinonaktifkan
+          saat dihapus, agar riwayat pesanan tetap utuh.
+        </p>
+        {admin.allServices.length ? (
+          <ul className="flex flex-col gap-3">
+            {admin.allServices.map((service) => {
+              const meta = platformMeta(service.platform);
+              const draft = serviceDraftFor(service);
+              return (
+                <li key={service.id} className="rounded-2xl border border-[var(--border)] p-4">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                      style={{ background: meta.soft, color: meta.color }}
+                    >
+                      <PlatformIcon platform={service.platform} size={20} />
+                    </span>
+                    <div className="min-w-[180px] flex-1">
+                      <p className="flex flex-wrap items-center gap-2 font-display text-sm font-bold">
+                        {service.name}
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                            service.active
+                              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                              : "bg-zinc-500/15 text-zinc-500"
+                          }`}
+                        >
+                          {service.active ? "Aktif" : "Nonaktif"}
+                        </span>
+                      </p>
+                      <p className="text-xs text-[var(--dim)]">
+                        {meta.label} · {fmtRp(service.pricePer1000)}/1.000 · jumlah{" "}
+                        {service.minQuantity.toLocaleString("id-ID")}–
+                        {service.maxQuantity.toLocaleString("id-ID")}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                    <input
+                      aria-label={`Nama layanan ${service.name}`}
+                      className="input !py-2 text-sm"
+                      value={draft.name}
+                      onChange={(e) =>
+                        setServiceDrafts((d) => ({
+                          ...d,
+                          [service.id]: { ...serviceDraftFor(service), name: e.target.value },
+                        }))
+                      }
+                      placeholder="Nama layanan"
+                      {...FIELDS.adminUpdateService.name}
+                    />
+                    <input
+                      aria-label={`Harga per 1.000 ${service.name}`}
+                      {...FIELDS.adminUpdateService.pricePer1000}
+                      type="text"
+                      inputMode="numeric"
+                      className="input !py-2 text-sm"
+                      value={draft.pricePer1000}
+                      onChange={(e) =>
+                        setServiceDrafts((d) => ({
+                          ...d,
+                          [service.id]: {
+                            ...serviceDraftFor(service),
+                            pricePer1000: e.target.value.replace(/[^0-9]/g, ""),
+                          },
+                        }))
+                      }
+                      placeholder="Harga per 1.000"
+                    />
+                    <input
+                      aria-label={`Jumlah minimal ${service.name}`}
+                      {...FIELDS.adminUpdateService.minQuantity}
+                      type="text"
+                      inputMode="numeric"
+                      className="input !py-2 text-sm"
+                      value={draft.minQuantity}
+                      onChange={(e) =>
+                        setServiceDrafts((d) => ({
+                          ...d,
+                          [service.id]: {
+                            ...serviceDraftFor(service),
+                            minQuantity: e.target.value.replace(/[^0-9]/g, ""),
+                          },
+                        }))
+                      }
+                      placeholder="Jumlah minimal"
+                    />
+                    <input
+                      aria-label={`Jumlah maksimal ${service.name}`}
+                      {...FIELDS.adminUpdateService.maxQuantity}
+                      type="text"
+                      inputMode="numeric"
+                      className="input !py-2 text-sm"
+                      value={draft.maxQuantity}
+                      onChange={(e) =>
+                        setServiceDrafts((d) => ({
+                          ...d,
+                          [service.id]: {
+                            ...serviceDraftFor(service),
+                            maxQuantity: e.target.value.replace(/[^0-9]/g, ""),
+                          },
+                        }))
+                      }
+                      placeholder="Jumlah maksimal"
+                    />
+                    <input
+                      aria-label={`Deskripsi layanan ${service.name}`}
+                      className="input !py-2 text-sm sm:col-span-2"
+                      value={draft.description}
+                      onChange={(e) =>
+                        setServiceDrafts((d) => ({
+                          ...d,
+                          [service.id]: {
+                            ...serviceDraftFor(service),
+                            description: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder="Deskripsi layanan"
+                      {...FIELDS.adminUpdateService.description}
+                    />
+                    <input
+                      aria-label={`Contoh link target ${service.name}`}
+                      className="input !py-2 text-sm"
+                      value={draft.targetHint}
+                      onChange={(e) =>
+                        setServiceDrafts((d) => ({
+                          ...d,
+                          [service.id]: {
+                            ...serviceDraftFor(service),
+                            targetHint: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder="Contoh link target"
+                      {...FIELDS.adminUpdateService.targetHint}
+                    />
+                    <label className="flex cursor-pointer items-center gap-1.5 text-sm font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={draft.active}
+                        onChange={(e) =>
+                          setServiceDrafts((d) => ({
+                            ...d,
+                            [service.id]: {
+                              ...serviceDraftFor(service),
+                              active: e.target.checked,
+                            },
+                          }))
+                        }
+                        className="h-5 w-5 accent-[#f72585]"
+                      />
+                      Aktif
+                    </label>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="btn-ghost !px-4 !py-2 text-sm"
+                      aria-label={`Simpan layanan ${service.name}`}
+                      onClick={() => {
+                        const price = Number(draft.pricePer1000) || 0;
+                        const minQ = Number(draft.minQuantity) || 0;
+                        const maxQ = Number(draft.maxQuantity) || 0;
+                        if (draft.name.trim().length < 3) {
+                          return ctx.toast("Nama layanan minimal 3 karakter.", "error");
+                        }
+                        if (price < 1000) {
+                          return ctx.toast("Harga per 1.000 minimal Rp1.000.", "error");
+                        }
+                        if (minQ < 1 || maxQ < minQ) {
+                          return ctx.toast(
+                            "Jumlah maksimal harus lebih besar atau sama dengan jumlah minimal.",
+                            "error",
+                          );
+                        }
+                        void ctx.run(() =>
+                          api.adminUpdateService({
+                            token: ctx.token,
+                            serviceId: service.id,
+                            name: draft.name.trim(),
+                            description: draft.description.trim(),
+                            pricePer1000: price,
+                            minQuantity: minQ,
+                            maxQuantity: maxQ,
+                            targetHint: draft.targetHint.trim(),
+                            active: draft.active,
+                          }),
+                        );
+                      }}
+                    >
+                      Simpan Layanan
+                    </button>
+                    {confirmDeleteServiceId === service.id ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn-primary !px-4 !py-2 text-sm"
+                          aria-label={`Konfirmasi hapus layanan ${service.name}`}
+                          onClick={async () => {
+                            const result = await ctx.run(() =>
+                              api.adminDeleteService({
+                                token: ctx.token,
+                                serviceId: service.id,
+                              }),
+                            );
+                            if (result.success) setConfirmDeleteServiceId(null);
+                          }}
+                        >
+                          Ya, hapus layanan
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-ghost !px-4 !py-2 text-sm"
+                          onClick={() => setConfirmDeleteServiceId(null)}
+                        >
+                          Kembali
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-ghost !px-4 !py-2 text-sm"
+                        aria-label={`Hapus layanan ${service.name}`}
+                        onClick={() => setConfirmDeleteServiceId(service.id)}
+                      >
+                        <CircleX size={15} /> Hapus Layanan
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">
+            Belum ada layanan. Tambahkan layanan pertama lewat formulir di bawah.
+          </p>
+        )}
+
+        <form onSubmit={createService} className="mt-6 rounded-2xl border border-[var(--border)] p-4">
+          <h3 className="font-display text-base font-bold">Tambah layanan baru</h3>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="service-platform" className="mb-1.5 block text-sm font-bold">
+                Platform
+              </label>
+              <select
+                id="service-platform"
+                aria-label="Platform layanan baru"
+                className="input"
+                value={newServicePlatform}
+                onChange={(e) =>
+                  setNewServicePlatform(e.target.value as typeof newServicePlatform)
+                }
+              >
+                {PLATFORMS.filter((p) => p.id !== "website").map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="service-name" className="mb-1.5 block text-sm font-bold">
+                Nama layanan
+              </label>
+              <input
+                id="service-name"
+                aria-label="Nama layanan baru"
+                className="input"
+                value={newServiceName}
+                onChange={(e) => setNewServiceName(e.target.value)}
+                placeholder="Contoh: Pengikut Instagram"
+                {...FIELDS.adminCreateService.name}
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="service-description" className="mb-1.5 block text-sm font-bold">
+                Deskripsi
+              </label>
+              <input
+                id="service-description"
+                aria-label="Deskripsi layanan baru"
+                className="input"
+                value={newServiceDescription}
+                onChange={(e) => setNewServiceDescription(e.target.value)}
+                placeholder="Penjelasan singkat untuk pembeli"
+                {...FIELDS.adminCreateService.description}
+              />
+            </div>
+            <div>
+              <label htmlFor="service-price" className="mb-1.5 block text-sm font-bold">
+                Harga per 1.000 (Rp)
+              </label>
+              <input
+                id="service-price"
+                aria-label="Harga per 1.000 layanan baru"
+                {...FIELDS.adminCreateService.pricePer1000}
+                type="text"
+                inputMode="numeric"
+                className="input"
+                value={newServicePrice}
+                onChange={(e) => setNewServicePrice(e.target.value.replace(/[^0-9]/g, ""))}
+                placeholder="Contoh: 50000"
+              />
+            </div>
+            <div>
+              <label htmlFor="service-hint" className="mb-1.5 block text-sm font-bold">
+                Contoh link target
+              </label>
+              <input
+                id="service-hint"
+                aria-label="Contoh link target layanan baru"
+                className="input"
+                value={newServiceHint}
+                onChange={(e) => setNewServiceHint(e.target.value)}
+                placeholder="https://…"
+                {...FIELDS.adminCreateService.targetHint}
+              />
+            </div>
+            <div>
+              <label htmlFor="service-min" className="mb-1.5 block text-sm font-bold">
+                Jumlah minimal
+              </label>
+              <input
+                id="service-min"
+                aria-label="Jumlah minimal layanan baru"
+                {...FIELDS.adminCreateService.minQuantity}
+                type="text"
+                inputMode="numeric"
+                className="input"
+                value={newServiceMin}
+                onChange={(e) => setNewServiceMin(e.target.value.replace(/[^0-9]/g, ""))}
+              />
+            </div>
+            <div>
+              <label htmlFor="service-max" className="mb-1.5 block text-sm font-bold">
+                Jumlah maksimal
+              </label>
+              <input
+                id="service-max"
+                aria-label="Jumlah maksimal layanan baru"
+                {...FIELDS.adminCreateService.maxQuantity}
+                type="text"
+                inputMode="numeric"
+                className="input"
+                value={newServiceMax}
+                onChange={(e) => setNewServiceMax(e.target.value.replace(/[^0-9]/g, ""))}
+              />
+            </div>
+          </div>
+          <button type="submit" disabled={busy} className="btn-primary mt-4">
+            <Plus size={17} /> {busy ? "Menambah…" : "Tambah Layanan"}
+          </button>
+        </form>
+
+        <form
+          className="mt-6"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await ctx.run(() =>
+              api.adminUpdateTopupInstructions({
+                token: ctx.token,
+                topupInstructions: topupInstructionsInput.trim(),
+              }),
+            );
+          }}
+        >
+          <label htmlFor="admin-topup-instructions" className="mb-1.5 block text-sm font-bold">
+            Petunjuk pembayaran manual (tujuan transfer)
+          </label>
+          <textarea
+            id="admin-topup-instructions"
+            aria-label="Petunjuk pembayaran manual"
+            className="input min-h-[90px]"
+            value={topupInstructionsInput}
+            onChange={(e) => setTopupInstructionsInput(e.target.value)}
+            placeholder="Contoh: Transfer ke DANA 08xx a.n. … lalu kirim tautan/nomor referensi bukti pembayaran."
+            {...FIELDS.adminUpdateTopupInstructions.topupInstructions}
+          />
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            Ditampilkan di halaman Kampanye untuk pembayaran pesanan dan isi saldo. Kosongkan bila
+            tujuan transfer belum siap ditampilkan.
+          </p>
+          <button type="submit" className="btn-primary mt-4">
+            Simpan Petunjuk Pembayaran
+          </button>
+        </form>
+      </section>
+
+      {admin.campaigns.length > 0 && (
+        <section className="card mt-6 p-6">
+          <SectionTitle title={`Kampanye lama (${admin.campaigns.length})`} />
+          <p className="mb-4 text-sm text-[var(--dim)]">
+            Kampanye dari sistem sebelumnya yang masih tercatat. Kampanye aktif bisa dibatalkan
+            untuk refund bagian yang belum terpenuhi ke saldo pengiklan.
+          </p>
+          <ul className="flex flex-col gap-3">
+            {admin.campaigns.map((c) => {
+              const meta = platformMeta(c.platform);
+              const pct = c.quantity > 0 ? Math.round((c.fulfilled / c.quantity) * 100) : 0;
+              return (
+                <li key={c.id} className="rounded-2xl border border-[var(--border)] p-4">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                      style={{ background: meta.soft, color: meta.color }}
+                    >
+                      <PlatformIcon platform={c.platform} size={20} />
+                    </span>
+                    <div className="min-w-[200px] flex-1">
+                      <p className="flex flex-wrap items-center gap-2 font-display text-sm font-bold">
+                        {c.serviceLabel} <CampaignStatusBadge status={c.status} />
+                      </p>
+                      <p className="break-all text-xs text-[var(--dim)]">
+                        {c.userName} ({c.userEmail}) · {c.targetUrl}
+                      </p>
+                      <p className="text-xs text-[var(--dim)]">
+                        {c.fulfilled}/{c.quantity} terpenuhi ({pct}%) · total {fmtRp(c.totalCost)} ·
+                        refund {fmtRp(c.refundedAmount)} · {fmtDateTime(c.createdAt)}
+                      </p>
+                    </div>
+                    {c.status === "active" && (
+                      <button
+                        type="button"
+                        className="btn-ghost !px-4 !py-2 text-sm"
+                        aria-label={`Batalkan kampanye ${c.serviceLabel} milik ${c.userName}`}
+                        onClick={() =>
+                          ctx.run(() => api.cancelCampaign({ token: ctx.token, campaignId: c.id }))
+                        }
+                      >
+                        <CircleX size={15} /> Batalkan & refund
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-3">
+                    <ProgressBar pct={pct} />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       <form onSubmit={createTask} className="card mt-6 p-6">
         <SectionTitle title="Tambah tugas baru" />
         <div className="grid gap-4 sm:grid-cols-2">
@@ -2738,6 +4685,9 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                     <p className="font-display text-sm font-bold">{task.title}</p>
                     <p className="text-xs text-[var(--dim)]">
                       {meta.label} · {fmtRp(task.reward)} · {task.active ? "Aktif" : "Nonaktif"}
+                      {task.campaignId !== null
+                        ? ` · tugas kampanye #${task.campaignId}${task.quotaLeft !== null ? ` · sisa kuota ${task.quotaLeft}` : ""} (kelola lewat kampanye)`
+                        : ""}
                     </p>
                   </div>
                 </div>
@@ -2853,7 +4803,7 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                     <StatusBadge status={u.status} />
                   </p>
                   <p className="text-xs text-[var(--dim)]">
-                    {u.email} · saldo {fmtRp(u.balance)} · total {fmtRp(u.totalEarned)} · {u.approvedTasks} tugas Approved · kode {u.referralCode}
+                    {u.email} · saldo pekerja {fmtRp(u.balance)} · saldo pengiklan {fmtRp(u.advertiserBalance)} · total {fmtRp(u.totalEarned)} · {u.approvedTasks} tugas Approved · kode {u.referralCode}
                   </p>
                 </div>
                 {u.id !== ctx.user?.id && (
@@ -3123,6 +5073,36 @@ function TaskModal({ ctx, task, onClose }: { ctx: Ctx; task: Task; onClose: () =
   );
 }
 
+function ModeSwitch({ ctx, page }: { ctx: Ctx; page: Page }) {
+  const advertiser = page === "campaigns";
+  const base =
+    "flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-sm font-bold transition";
+  return (
+    <div
+      className="flex gap-1 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1"
+      role="group"
+      aria-label="Beralih sisi Pekerja atau Pengiklan"
+    >
+      <button
+        type="button"
+        aria-pressed={!advertiser}
+        onClick={() => ctx.go("dashboard")}
+        className={`${base} ${!advertiser ? "grad text-white shadow" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+      >
+        <ListTodo size={16} /> Pekerja
+      </button>
+      <button
+        type="button"
+        aria-pressed={advertiser}
+        onClick={() => ctx.go("campaigns")}
+        className={`${base} ${advertiser ? "grad text-white shadow" : "text-[var(--dim)] hover:text-[var(--text)]"}`}
+      >
+        <Megaphone size={16} /> Pengiklan
+      </button>
+    </div>
+  );
+}
+
 const NAV_ITEMS: Array<{ page: Page; label: string; icon: ReactNode }> = [
   { page: "dashboard", label: "Dashboard", icon: <LayoutDashboard size={19} /> },
   { page: "tasks", label: "Daftar Tugas", icon: <ListTodo size={19} /> },
@@ -3131,6 +5111,7 @@ const NAV_ITEMS: Array<{ page: Page; label: string; icon: ReactNode }> = [
   { page: "withdraw", label: "Withdraw", icon: <ArrowDownToLine size={19} /> },
   { page: "referral", label: "Referral", icon: <Users size={19} /> },
   { page: "transactions", label: "Riwayat Transaksi", icon: <ReceiptText size={19} /> },
+  { page: "campaigns", label: "Kampanye", icon: <Megaphone size={19} /> },
   { page: "profile", label: "Profil", icon: <User size={19} /> },
   { page: "faq", label: "FAQ", icon: <CircleQuestionMark size={19} /> },
   { page: "support", label: "Support", icon: <LifeBuoy size={19} /> },
@@ -3384,7 +5365,10 @@ export function App() {
         <div className="px-2">
           <Logo onClick={() => go("dashboard")} />
         </div>
-        <nav className="mt-8 flex flex-1 flex-col gap-1 overflow-y-auto" aria-label="Navigasi utama">
+        <div className="mt-5">
+          <ModeSwitch ctx={ctx} page={page} />
+        </div>
+        <nav className="mt-5 flex flex-1 flex-col gap-1 overflow-y-auto" aria-label="Navigasi utama">
           {navItems.map((item) => (
             <button
               key={item.page}
@@ -3399,8 +5383,15 @@ export function App() {
           ))}
         </nav>
         <div className="mt-4 rounded-2xl bg-[var(--soft)] p-4">
-          <p className="text-xs font-bold text-[var(--dim)]">Saldo kamu</p>
+          <p className="text-xs font-bold text-[var(--dim)]">Saldo pekerja</p>
           <p className="font-display text-xl font-extrabold text-[var(--accent)]">{fmtRp(user.balance)}</p>
+          <button
+            type="button"
+            onClick={() => go("campaigns")}
+            className="mt-1 text-xs font-bold text-[var(--dim)] hover:text-[var(--accent)]"
+          >
+            Saldo pengiklan: {fmtRp(user.advertiserBalance)} →
+          </button>
           <button type="button" onClick={() => go("withdraw")} className="btn-primary mt-3 w-full !py-2 text-sm">
             Tarik Saldo
           </button>
@@ -3519,6 +5510,9 @@ export function App() {
         </header>
 
         <main className="mx-auto w-full max-w-7xl px-4 pb-16 pt-6 sm:px-6">
+          <div className="mb-5 lg:hidden">
+            <ModeSwitch ctx={ctx} page={page} />
+          </div>
           {page === "dashboard" || page === "landing" || page === "login" || page === "register" ? (
             <DashboardPage ctx={ctx} />
           ) : page === "tasks" ? (
@@ -3533,6 +5527,8 @@ export function App() {
             <ReferralPage ctx={ctx} />
           ) : page === "transactions" ? (
             <TransactionsPage ctx={ctx} />
+          ) : page === "campaigns" ? (
+            <CampaignsPage ctx={ctx} />
           ) : page === "profile" ? (
             <ProfilePage ctx={ctx} onLogout={handleLogout} />
           ) : page === "faq" ? (
