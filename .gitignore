@@ -1,0 +1,30 @@
+# Dependencies & build output
+node_modules/
+dist-standalone/
+client/dist/
+client/dist-cvm/
+server/dist/
+.bun-cache/
+
+# Muse artifact internals (not needed to deploy)
+.space-build/
+.space-build-cvm/
+.harness/
+audits/
+.xmds-icon/
+
+# Local databases — never commit user data
+app.db
+app.db-shm
+app.db-wal
+*.db
+*.db-shm
+*.db-wal
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Generated during standalone build
+standalone/fields.json

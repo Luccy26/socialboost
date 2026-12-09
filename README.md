@@ -7,9 +7,8 @@ mengundang teman melalui referral, dan mengajukan withdraw ke DANA, OVO,
 GoPay, atau bank.
 
 Paket kode ini disiapkan untuk repository GitHub **Luccy26/socialboost**
-dan deployment ke **Railway**. Belum ada URL publik SocialBoost sampai
-deployment pertama selesai; URL akan ditentukan oleh Railway setelah domain
-dibuat.
+dan deployment ke **Railway**. Situs live saat ini:
+https://socialboost-production-d7898755.up.railway.app/
 
 ## Isi paket
 
@@ -18,7 +17,11 @@ dibuat.
 - `standalone/` — server production untuk Docker/Railway/Render dengan PostgreSQL.
 - `drizzle/` — migrasi database yang sudah ada.
 - `railway.json` — konfigurasi deployment Railway.
-- `Dockerfile` — build production SocialBoost.
+- `Dockerfile` — build production SocialBoost. Dockerfile ini bekerja dengan
+  **dua susunan repository**: folder normal (`client/`, `server/`,
+  `standalone/`, `drizzle/`) **dan** file rata di root (hasil upload satu-satu
+  dari HP, tanpa folder). Saat build, folder yang belum ada disusun ulang
+  otomatis dari file-file di root.
 - `render.yaml` — konfigurasi alternatif Render, bila masih ingin digunakan.
 - `.env.example` — contoh environment variables tanpa secret asli.
 - `DEPLOYMENT.md` — panduan deployment dan batasan layanan secara lengkap.
@@ -29,7 +32,7 @@ Paket ini hanya berisi kode dan konfigurasi. Database lokal, akun, sesi,
 kata sandi, secret, `node_modules`, hasil build, audit, dan file internal
 tidak dimasukkan.
 
-## Upload ke GitHub
+## Upload ke GitHub (termasuk dari HP)
 
 File ZIP harus diekstrak terlebih dahulu. Jangan upload file ZIP-nya langsung
 ke repository karena GitHub tidak akan mengekstraknya dan Railway tidak dapat
@@ -37,58 +40,62 @@ membangun aplikasi dari ZIP tersebut.
 
 1. Download dan ekstrak paket SocialBoost.
 2. Buka repository **Luccy26/socialboost**.
-3. Pilih **Add file → Upload files**, atau gunakan tautan
-   **uploading an existing file** pada repository kosong.
+3. Pilih **Add file → Upload files**.
 4. Upload **seluruh isi hasil ekstrak** ke root repository, bukan folder
-   pembungkusnya. Setelah selesai, `Dockerfile`, `railway.json`, `README.md`,
-   serta folder `client`, `server`, `standalone`, dan `drizzle` harus berada
-   langsung di root repository.
-5. Pastikan file tersembunyi `.env.example`, `.gitignore`, dan
-   `.dockerignore` ikut ter-upload.
-6. Commit perubahan tersebut.
+   pembungkusnya.
+   - Dari komputer: folder `client`, `server`, `standalone`, dan `drizzle`
+     ikut ter-upload sebagai folder.
+   - Dari HP: file picker tidak bisa memilih folder, jadi upload semua file
+     satu-satu sampai rata di root. Itu **tidak apa-apa** — `Dockerfile` di
+     paket ini menyusun ulang folder `client/`, `server/`, `standalone/`, dan
+     `drizzle/` di dalam build. Pastikan `Dockerfile` yang baru ini ikut
+     ter-upload menimpa yang lama.
+5. Bila bisa, sertakan juga file tersembunyi `.env.example`, `.gitignore`,
+   dan `.dockerignore`. Bila file picker HP tidak menampilkannya, build tetap
+   berjalan tanpanya.
+6. Commit perubahan tersebut. Railway akan deploy ulang otomatis dari commit
+   baru.
 
 Bila menggunakan Git dari komputer:
 
 ```bash
-git init
 git add .
-git commit -m "Initial SocialBoost deployment package"
-git branch -M main
-git remote add origin https://github.com/Luccy26/socialboost.git
-git push -u origin main
+git commit -m "Update SocialBoost"
+git push
 ```
 
-## Deployment ke Railway
+## Deploy ulang ke Railway (situs yang sudah live)
 
-Panduan lengkap ada di [`DEPLOYMENT.md`](DEPLOYMENT.md). Ringkasnya:
+Situs live memakai project Railway yang sudah ada, dengan service aplikasi
+**socialboost** dan database **socialboost-db**. Untuk memperbarui situs,
+cukup upload kode baru ke GitHub seperti di atas; Railway membangun ulang dan
+men-deploy ke domain yang sama:
+https://socialboost-production-d7898755.up.railway.app/
 
-1. Di Railway, buat project dari repository GitHub **Luccy26/socialboost**.
-2. Tambahkan service **PostgreSQL** ke project yang sama.
-3. Pada service aplikasi, isi environment variables berikut:
+Penting agar data yang sudah ada tidak hilang:
 
-   ```text
-   DATABASE_URL=${{Postgres.DATABASE_URL}}
-   SESSION_SECRET=<string acak minimal 32 karakter>
-   NODE_ENV=production
-   ```
+- **Jangan membuat database baru** dan jangan menghapus service
+  `socialboost-db`. Akun, tugas, saldo, dan riwayat tersimpan di database itu
+  dan tetap dipakai setelah deploy ulang.
+- **Jangan mengubah** variabel `DATABASE_URL`, `SESSION_SECRET`, dan
+  `NODE_ENV` yang sudah terpasang di service `socialboost`.
+  `SESSION_SECRET` dipakai untuk melindungi hash kata sandi; menggantinya
+  membuat akun yang sudah terdaftar tidak bisa login.
+- Jangan mengisi `PORT` secara manual; Railway mengisinya otomatis.
+- Server menjalankan migrasi secara idempoten saat startup (membuat tabel /
+  kolom yang belum ada, misalnya `support_email`) dan hanya mengisi katalog
+  tugas awal bila tabel tugas masih kosong, jadi deploy ulang tidak menimpa
+  akun atau tugas yang sudah ada.
 
-4. Jangan isi `PORT` secara manual; Railway mengisinya otomatis.
-5. Buka **Settings → Networking → Generate Domain** pada service aplikasi.
-6. Setelah deployment berhasil, buka URL yang diberikan Railway dan daftar
-   pertama kali dengan akun pemilik. Pendaftar pertama menjadi admin.
-7. Di Panel Admin, periksa tugas aktif, tautan tujuan, reward, dan minimum
-   withdraw sebelum membagikan URL ke pengguna lain.
+Setelah deploy ulang selesai (status Active / Deployment successful), buka
+situsnya dan login dengan akun admin yang sudah ada. Di Panel Admin, email
+support dapat diisi pada pengaturan; alamat itu tampil di halaman Support,
+footer, dan halaman legal setelah diisi.
 
-`SESSION_SECRET` jangan diganti atau dihapus setelah ada pengguna terdaftar,
-karena secret tersebut dipakai untuk melindungi hash kata sandi.
+Panduan deployment dari nol (project baru) ada di
+[`DEPLOYMENT.md`](DEPLOYMENT.md).
 
-## Catatan data awal
-
-Deployment baru memakai database PostgreSQL baru. Server membuat tabel yang
-diperlukan dan mengisi katalog tugas awal satu kali. Akun, saldo, riwayat,
-dan perubahan tugas dari database lokal tidak ikut dipindahkan. Setelah
-menjadi admin, isi atau sesuaikan tautan tujuan dan reward tugas melalui
-Panel Admin.
+## Catatan data
 
 Verifikasi bukti tugas dan pembayaran withdraw masih dilakukan manual oleh
 admin. Paket ini tidak mengaktifkan pembayaran otomatis.

@@ -1,13 +1,38 @@
 # SocialBoost — Persiapan Deployment Publik
 
-Status saat ini: **belum ter-deploy ke URL publik**, tetapi konfigurasi
-deployment Railway dan Render sudah siap di repo ini (`railway.json`,
+Status saat ini: **sudah live di Railway** di
+https://socialboost-production-d7898755.up.railway.app/ (project
+`mindful-emotion`, service aplikasi `socialboost`, database
+`socialboost-db`). Konfigurasi deployment ada di repo ini (`railway.json`,
 `render.yaml`, `Dockerfile`, server standalone di `standalone/`).
-**Railway adalah jalur yang disarankan** karena trial dan plan Free-nya
+**Railway adalah jalur yang dipakai** karena trial dan plan Free-nya
 tidak memerlukan kartu kredit; Render ternyata meminta verifikasi kartu
-(otorisasi sementara $1) walaupun memakai free tier. Tidak ada URL publik
-yang dikarang di dalam aplikasi; URL baru ada setelah hosting selesai
-deploy pertama kali.
+(otorisasi sementara $1) walaupun memakai free tier.
+
+## Deploy ulang (memperbarui situs live)
+
+1. Upload kode terbaru ke repository GitHub **Luccy26/socialboost** dan
+   commit. Upload dari HP yang membuat semua file rata di root (tanpa folder
+   `client/`, `server/`, `standalone/`, `drizzle/`) tetap bisa dibangun:
+   `Dockerfile` menyusun ulang folder-folder itu di dalam build, dan juga
+   menerima susunan folder normal.
+2. Railway mendeteksi commit baru dan deploy ulang otomatis ke domain yang
+   sama. Tunggu sampai statusnya Active / Deployment successful dan
+   healthcheck `/healthz` hijau.
+3. **Jangan membuat database baru** dan jangan menghapus service
+   `socialboost-db` — akun, tugas, saldo, dan riwayat yang sudah ada
+   tersimpan di sana dan tetap dipakai. Server menjalankan migrasi
+   idempoten saat startup (termasuk menambah kolom `support_email` bila
+   belum ada) dan hanya mengisi katalog tugas awal bila tabel tugas kosong.
+4. **Jangan mengubah** `DATABASE_URL`, `SESSION_SECRET`, dan `NODE_ENV`
+   yang sudah terpasang. Mengganti `SESSION_SECRET` membuat hash kata sandi
+   akun yang sudah terdaftar tidak terverifikasi lagi.
+5. Setelah live, login dengan akun admin yang sudah ada. Email support
+   dapat diisi di Panel Admin (pengaturan) dan akan tampil di halaman
+   Support, footer, dan halaman legal.
+
+Bagian-bagian di bawah ini adalah panduan deployment dari nol dan batasan
+layanan, untuk referensi bila suatu saat perlu membuat project baru.
 
 ## Yang sudah siap di dalam aplikasi
 
@@ -56,7 +81,9 @@ Yang sudah disiapkan di repo:
   otomatis dari root repo.
 - `Dockerfile` — build client + server standalone dengan Bun, runtime
   image tanpa `node_modules` (bundle mandiri). Server membaca `PORT`
-  dari Railway dan bind `0.0.0.0`.
+  dari Railway dan bind `0.0.0.0`. Bekerja dengan susunan folder normal
+  maupun file rata di root hasil upload dari HP (folder disusun ulang di
+  dalam build).
 - `standalone/` — server production yang menjalankan action handler yang
   sama persis dengan artifact (`server/src/actions.ts`) di atas Postgres
   (`standalone/schema-pg.ts`), migrasi idempoten saat startup, seed
@@ -206,8 +233,9 @@ SESSION_SECRET=… -p 3000:3000 socialboost`. Contoh env di `.env.example`.
    Completed.
 5. **Email.** Perlu penyedia email (Resend/SMTP) untuk verifikasi email dan
    reset kata sandi mandiri — saat ini belum ada.
-6. **Legal & operasional.** Syarat & Ketentuan, Kebijakan Privasi, kontak
-   support resmi, dan aturan anti-penyalahgunaan yang dipublikasikan.
+6. **Legal & operasional.** Halaman Syarat & Ketentuan dan Kebijakan
+   Privasi sudah ada di aplikasi; kontak support resmi dapat diisi admin
+   lewat pengaturan email support di Panel Admin.
 7. **Keamanan production.** Rate limit dasar sudah ada di server
    standalone; tambahkan monitoring dan rotasi kredensial admin.
 
