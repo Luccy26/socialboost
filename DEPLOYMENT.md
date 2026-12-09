@@ -11,11 +11,14 @@ tidak memerlukan kartu kredit; Render ternyata meminta verifikasi kartu
 
 ## Deploy ulang (memperbarui situs live)
 
-1. Upload kode terbaru ke repository GitHub **Luccy26/socialboost** dan
-   commit. Upload dari HP yang membuat semua file rata di root (tanpa folder
-   `client/`, `server/`, `standalone/`, `drizzle/`) tetap bisa dibangun:
-   `Dockerfile` menyusun ulang folder-folder itu di dalam build, dan juga
-   menerima susunan folder normal.
+1. Upload `socialboost-github-railway.zip` terbaru ke root repository
+   GitHub **Luccy26/socialboost** dan commit; workflow
+   `.github/workflows/unzip.yml` mengekstraknya ke folder `client/`,
+   `server/`, `standalone/`, `drizzle/`. File rata lama di root sisa
+   upload HP diabaikan build bila versi foldernya ada (folder menang),
+   supaya perbaikan tidak tertimpa file lama. Susunan rata penuh tanpa
+   folder tetap bisa dibangun: `Dockerfile` menyusun ulang folder-folder
+   itu di dalam build.
 2. Railway mendeteksi commit baru dan deploy ulang otomatis ke domain yang
    sama. Tunggu sampai statusnya Active / Deployment successful dan
    healthcheck `/healthz` hijau.

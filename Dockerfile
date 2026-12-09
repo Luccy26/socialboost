@@ -7,9 +7,12 @@
 #      (phone file pickers cannot select folders, so App.tsx, actions.ts,
 #      server.ts, *.sql, ... all land flat in the root).
 # In the flat case the build step below reconstructs client/, server/,
-# standalone/ and drizzle/ from the root files before building. A flat root
-# file wins over an older copy inside a folder (that is how a phone upload
-# updates a repo), so mixed layouts build with the newest uploaded files.
+# standalone/ and drizzle/ from the root files before building. When a
+# folder copy already exists it WINS and the flat root file is ignored:
+# updates now arrive as a ZIP extracted into the folders by the GitHub
+# workflow, while stale flat files from the first phone upload still sit
+# in the repo root — letting those overwrite the folders would silently
+# roll back every fix. Flat files only fill in what is missing.
 #
 # Build:  docker build -t socialboost .
 # Run:    docker run -e PORT=3000 -e DATABASE_URL=<postgres-url> \
@@ -35,7 +38,7 @@ COPY . .
 RUN set -eu; \
   mkdir -p client/src server/src standalone drizzle/meta; \
   cp_flat() { \
-    if [ -f "$1" ]; then \
+    if [ -f "$1" ] && [ ! -f "$2" ]; then \
       cp "$1" "$2"; echo "flat layout: $1 -> $2"; \
     fi; \
   }; \
@@ -56,7 +59,7 @@ RUN set -eu; \
   cp_flat gen-fields.ts standalone/gen-fields.ts; \
   cp_flat schema-pg.ts standalone/schema-pg.ts; \
   cp_flat sdk-shim.ts standalone/sdk-shim.ts; \
-  if [ -f package.json ] && grep -q socialboost-standalone package.json; then \
+  if [ -f package.json ] && [ ! -f standalone/package.json ] && grep -q socialboost-standalone package.json; then \
     cp package.json standalone/package.json; \
     echo "flat layout: package.json -> standalone/package.json"; \
   fi; \

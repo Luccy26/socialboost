@@ -195,10 +195,10 @@ function PlatformIcon({ platform, size = 22 }: { platform: string; size?: number
 function Logo({ onClick }: { onClick?: () => void }) {
   const inner = (
     <>
-      <span className="grad flex h-9 w-9 items-center justify-center rounded-xl text-white shadow-lg">
+      <span className="grad flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-white shadow-lg sm:h-9 sm:w-9">
         <Zap size={19} fill="currentColor" />
       </span>
-      <span className="font-display text-lg font-extrabold tracking-tight">
+      <span className="font-display text-base font-extrabold tracking-tight sm:text-lg">
         Social<span className="grad-text">Boost</span>
       </span>
     </>
@@ -1220,10 +1220,10 @@ function DashboardPage({ ctx }: { ctx: Ctx }) {
             </div>
           </div>
           <div className="mt-5 flex items-center gap-2">
-            <code className="flex-1 rounded-xl border border-dashed border-[var(--accent)] bg-[var(--soft)] px-4 py-3 text-center font-display text-lg font-extrabold tracking-widest text-[var(--accent)]">
+            <code className="min-w-0 flex-1 truncate rounded-xl border border-dashed border-[var(--accent)] bg-[var(--soft)] px-4 py-3 text-center font-display text-lg font-extrabold tracking-widest text-[var(--accent)]">
               {user.referralCode}
             </code>
-            <button type="button" onClick={copyCode} className="btn-primary !px-4 !py-3" aria-label={link ? "Salin link referral" : "Salin kode referral"}>
+            <button type="button" onClick={copyCode} className="btn-primary shrink-0 !px-4 !py-3" aria-label={link ? "Salin link referral" : "Salin kode referral"}>
               <Copy size={17} /> {link ? "Salin Link" : "Salin"}
             </button>
           </div>

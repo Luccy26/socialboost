@@ -1,5 +1,13 @@
 @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Sora:wght@600;700;800&display=swap');
 @import "tailwindcss";
+/* Explicit content sources: the standalone Docker/Railway build
+   (bun-plugin-tailwind) does not auto-detect the TSX files, so without
+   these lines almost every utility class (flex, grid, padding, text
+   sizes) is missing from the production CSS and the logged-in
+   dashboard renders stacked/overlapping on phones. Paths are relative
+   to this stylesheet: client/src/ and client/index.html. */
+@source "./";
+@source "../index.html";
 @import "tailwindcss-safe-area";
 
 @theme {

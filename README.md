@@ -34,9 +34,13 @@ tidak dimasukkan.
 
 ## Upload ke GitHub (termasuk dari HP)
 
-File ZIP harus diekstrak terlebih dahulu. Jangan upload file ZIP-nya langsung
-ke repository karena GitHub tidak akan mengekstraknya dan Railway tidak dapat
-membangun aplikasi dari ZIP tersebut.
+Repository Luccy26/socialboost sudah memiliki workflow
+`.github/workflows/unzip.yml`: upload file `socialboost-github-railway.zip`
+ke root repository dan commit — GitHub mengekstraknya otomatis ke folder
+`client/`, `server/`, `standalone/`, dan `drizzle/`, lalu Railway deploy
+ulang. File rata lama di root (sisa upload satu-satu dari HP) diabaikan
+build bila versi foldernya ada, jadi perbaikan dari ZIP tidak tertimpa
+file lama. Cara manual di bawah ini hanya cadangan bila workflow tidak ada.
 
 1. Download dan ekstrak paket SocialBoost.
 2. Buka repository **Luccy26/socialboost**.
@@ -46,10 +50,12 @@ membangun aplikasi dari ZIP tersebut.
    - Dari komputer: folder `client`, `server`, `standalone`, dan `drizzle`
      ikut ter-upload sebagai folder.
    - Dari HP: file picker tidak bisa memilih folder, jadi upload semua file
-     satu-satu sampai rata di root. Itu **tidak apa-apa** — `Dockerfile` di
-     paket ini menyusun ulang folder `client/`, `server/`, `standalone/`, dan
-     `drizzle/` di dalam build. Pastikan `Dockerfile` yang baru ini ikut
-     ter-upload menimpa yang lama.
+     satu-satu sampai rata di root. Itu **tidak apa-apa** selama folder
+     `client/`, `server/`, `standalone/`, dan `drizzle/` belum ada di repo —
+     `Dockerfile` menyusun ulang folder-folder itu di dalam build. Bila
+     foldernya sudah ada, versi folder yang dipakai dan file rata di root
+     diabaikan; gunakan jalur ZIP + workflow di atas untuk memperbarui.
+     Pastikan `Dockerfile` yang baru ini ikut ter-upload menimpa yang lama.
 5. Bila bisa, sertakan juga file tersembunyi `.env.example`, `.gitignore`,
    dan `.dockerignore`. Bila file picker HP tidak menampilkannya, build tetap
    berjalan tanpanya.
