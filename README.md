@@ -45,11 +45,17 @@ tidak dimasukkan.
 
 Repository Luccy26/socialboost sudah memiliki workflow
 `.github/workflows/unzip.yml`: upload file `socialboost-github-railway.zip`
-ke root repository dan commit — GitHub mengekstraknya otomatis ke folder
-`client/`, `server/`, `standalone/`, dan `drizzle/`, lalu Railway deploy
-ulang. File rata lama di root (sisa upload satu-satu dari HP) diabaikan
-build bila versi foldernya ada, jadi perbaikan dari ZIP tidak tertimpa
-file lama. Cara manual di bawah ini hanya cadangan bila workflow tidak ada.
+(namanya harus persis itu) ke root repository dan commit — GitHub
+mengekstraknya otomatis ke folder `client/`, `server/`, `standalone/`, dan
+`drizzle/`, lalu Railway deploy ulang. Setelah commit, cek tab **Actions**
+di GitHub: harus ada run workflow baru yang hijau dengan waktu sesuai
+upload terakhir; bila tidak ada, ZIP belum terekstrak. Di Railway, pastikan
+deployment ACTIVE waktunya sesuai upload terakhir. Build memverifikasi CSS
+layout di dalam image dan gagal bila CSS tidak lengkap, jadi layout rusak
+tidak bisa ter-deploy diam-diam. File rata lama di root (sisa upload
+satu-satu dari HP) diabaikan build bila versi foldernya ada, jadi perbaikan
+dari ZIP tidak tertimpa file lama. Cara manual di bawah ini hanya cadangan
+bila workflow tidak ada.
 
 1. Download dan ekstrak paket SocialBoost.
 2. Buka repository **Luccy26/socialboost**.

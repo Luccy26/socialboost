@@ -9,7 +9,7 @@
 // the standalone equivalents in this folder via Bun.build plugins. The
 // fields macro is inlined from generated JSON because Bun macro imports do
 // not resolve through onResolve aliases outside Muse.
-import { readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import tailwindPlugin from "bun-plugin-tailwind";
 
@@ -144,6 +144,71 @@ await bundle(
     plugins: [aliasPlugin],
   },
   "server",
+);
+
+// 4. Verify the emitted client really carries the layout CSS. A build
+//    where Tailwind missed the TSX sources produces a tiny stylesheet
+//    with the custom classes only: pages then render full-width with
+//    stacked/overlapping text. Fail the build instead of deploying
+//    that — Railway keeps the previous deployment live on a failed
+//    build, which is strictly better than a broken layout.
+const clientOut = join(OUT, "client");
+// Rewrite asset references to absolute paths: the bundler emits
+// "./assets/…", which resolves relative to the current URL — opening
+// the site from any non-root path (SPA fallback) would then request
+// /path/assets/… and the CSS/JS would 404, leaving an unstyled page.
+// The standalone server always serves from the domain root.
+const rawIndexHtml = await readFile(join(clientOut, "index.html"), "utf8");
+const indexHtml = rawIndexHtml.replaceAll('"./assets/', '"/assets/');
+if (indexHtml !== rawIndexHtml) {
+  await writeFile(join(clientOut, "index.html"), indexHtml);
+}
+const assetRefs = [...indexHtml.matchAll(/(?:href|src)="\/(assets\/[^"]+)"/g)].map(
+  (match) => match[1] ?? "",
+);
+if (!assetRefs.some((ref) => ref.endsWith(".css")) || !assetRefs.some((ref) => ref.endsWith(".js"))) {
+  throw new Error(
+    "dist-standalone/client/index.html tidak mereferensikan asset CSS+JS. Build dihentikan agar layout rusak tidak ter-deploy.",
+  );
+}
+for (const ref of assetRefs) {
+  const info = await stat(join(clientOut, ref)).catch(() => null);
+  if (!info || info.size === 0) {
+    throw new Error(`Asset ${ref} yang direferensikan index.html tidak ada/kosong di hasil build.`);
+  }
+}
+const assetFiles = await readdir(join(clientOut, "assets"));
+const cssFiles = assetFiles.filter((name) => name.endsWith(".css"));
+let cssText = "";
+let cssBytes = 0;
+for (const name of cssFiles) {
+  const text = await readFile(join(clientOut, "assets", name), "utf8");
+  cssText += text;
+  cssBytes += Buffer.byteLength(text);
+}
+const criticalUtilities = [
+  ".max-w-7xl",
+  ".mx-auto",
+  ".grid",
+  ".flex",
+  ".hidden",
+  ".px-4",
+  ".sm\\:px-6",
+  ".md\\:flex",
+  ".btn-primary",
+  ".card",
+  ".grad",
+];
+const missingUtilities = criticalUtilities.filter((selector) => !cssText.includes(selector));
+if (cssBytes < 20_000 || missingUtilities.length > 0) {
+  throw new Error(
+    `CSS layout tidak lengkap (${cssBytes} byte, hilang: ${missingUtilities.join(", ") || "-"}). ` +
+      "Tailwind kemungkinan tidak memindai client/src/App.tsx; periksa @source di client/src/theme.css. " +
+      "Build dihentikan agar layout rusak tidak ter-deploy.",
+  );
+}
+console.log(
+  `Verifikasi CSS lolos: ${cssFiles.join(", ")} (${cssBytes} byte) berisi utilitas layout kritis.`,
 );
 
 console.log(

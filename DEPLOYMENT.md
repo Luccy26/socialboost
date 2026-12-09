@@ -12,16 +12,27 @@ tidak memerlukan kartu kredit; Render ternyata meminta verifikasi kartu
 ## Deploy ulang (memperbarui situs live)
 
 1. Upload `socialboost-github-railway.zip` terbaru ke root repository
-   GitHub **Luccy26/socialboost** dan commit; workflow
-   `.github/workflows/unzip.yml` mengekstraknya ke folder `client/`,
-   `server/`, `standalone/`, `drizzle/`. File rata lama di root sisa
-   upload HP diabaikan build bila versi foldernya ada (folder menang),
-   supaya perbaikan tidak tertimpa file lama. Susunan rata penuh tanpa
-   folder tetap bisa dibangun: `Dockerfile` menyusun ulang folder-folder
-   itu di dalam build.
+   GitHub **Luccy26/socialboost** dan commit. Nama file harus persis
+   `socialboost-github-railway.zip` — workflow
+   `.github/workflows/unzip.yml` hanya berjalan untuk nama itu, lalu
+   mengekstraknya ke folder `client/`, `server/`, `standalone/`,
+   `drizzle/`. Setelah commit, buka tab **Actions** di GitHub dan
+   pastikan ada run workflow **baru** (waktunya sesuai upload terakhir)
+   yang hijau; bila tidak ada run baru, ZIP belum terekstrak dan situs
+   belum berubah. File rata lama di root sisa upload HP diabaikan build
+   bila versi foldernya ada (folder menang), supaya perbaikan tidak
+   tertimpa file lama. Susunan rata penuh tanpa folder tetap bisa
+   dibangun: `Dockerfile` menyusun ulang folder-folder itu di dalam build.
 2. Railway mendeteksi commit baru dan deploy ulang otomatis ke domain yang
    sama. Tunggu sampai statusnya Active / Deployment successful dan
-   healthcheck `/healthz` hijau.
+   healthcheck `/healthz` hijau, dan pastikan waktu deployment ACTIVE
+   sesuai upload terakhir (bukan deployment lama). Build sekarang
+   memverifikasi CSS layout di dalam image (log build menampilkan
+   `Verifikasi CSS lolos: … berisi utilitas layout kritis` dan
+   `CSS layout terverifikasi di image:`); bila CSS tidak lengkap, build
+   gagal dan deployment lama tetap live, bukan layout rusak yang
+   ter-deploy. Setelah deployment baru ACTIVE, muat ulang situs dengan
+   hard refresh (Ctrl+Shift+R di desktop) agar cache lama bersih.
 3. **Jangan membuat database baru** dan jangan menghapus service
    `socialboost-db` — akun, tugas, saldo, dan riwayat yang sudah ada
    tersimpan di sana dan tetap dipakai. Server menjalankan migrasi

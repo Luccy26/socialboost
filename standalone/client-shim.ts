@@ -1,7 +1,8 @@
 // Standalone replacement for "@hatch/space-sdk/client" used only by the
 // Render build (see standalone/build.ts). It speaks the same wire protocol
-// the app already uses: POST ./actions with { action, args }, expecting
-// { data } on success or { error } on failure.
+// the app already uses: POST /actions with { action, args }, expecting
+// { data } on success or { error } on failure. The path is absolute so
+// the app keeps working when opened from a non-root URL (SPA fallback).
 import { QueryClient } from "@tanstack/react-query";
 
 export const spaceQueryClient = new QueryClient({
@@ -27,7 +28,7 @@ export function createActionClient<Actions>() {
           return undefined;
         }
         return async (args: unknown) => {
-          const response = await fetch("./actions", {
+          const response = await fetch("/actions", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ action: name, args: args ?? {} }),

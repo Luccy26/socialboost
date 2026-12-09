@@ -3,9 +3,14 @@
 /* Explicit content sources: the standalone Docker/Railway build
    (bun-plugin-tailwind) does not auto-detect the TSX files, so without
    these lines almost every utility class (flex, grid, padding, text
-   sizes) is missing from the production CSS and the logged-in
-   dashboard renders stacked/overlapping on phones. Paths are relative
-   to this stylesheet: client/src/ and client/index.html. */
+   sizes) is missing from the production CSS and pages render stacked/
+   overlapping with no centered container. Paths are relative to this
+   stylesheet. The per-file sources are listed explicitly (not only the
+   directory) so the scan cannot silently skip App.tsx, and
+   standalone/build.ts fails the build if the critical layout utilities
+   are absent from the emitted CSS. */
+@source "./App.tsx";
+@source "./main.tsx";
 @source "./";
 @source "../index.html";
 @import "tailwindcss-safe-area";

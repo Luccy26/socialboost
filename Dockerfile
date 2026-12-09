@@ -82,7 +82,14 @@ RUN set -eu; \
   test -f standalone/server.ts; \
   test -f package.json; \
   bun install; \
-  bun standalone/build.ts
+  bun standalone/build.ts; \
+  test -f dist-standalone/client/index.html; \
+  grep -q 'assets/[^"]*\.css' dist-standalone/client/index.html; \
+  grep -q '\.max-w-7xl' dist-standalone/client/assets/*.css; \
+  grep -q '\.mx-auto' dist-standalone/client/assets/*.css; \
+  grep -q '\.grid' dist-standalone/client/assets/*.css; \
+  echo "CSS layout terverifikasi di image:"; \
+  ls -lh dist-standalone/client/assets/
 
 FROM oven/bun:1 AS runtime
 WORKDIR /app

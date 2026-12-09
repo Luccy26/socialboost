@@ -210,19 +210,19 @@ function Logo({ onClick }: { onClick?: () => void }) {
       <span className="grad flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-white shadow-lg sm:h-9 sm:w-9">
         <Zap size={19} fill="currentColor" />
       </span>
-      <span className="font-display text-base font-extrabold tracking-tight sm:text-lg">
+      <span className="truncate font-display text-base font-extrabold tracking-tight sm:text-lg">
         Social<span className="grad-text">Boost</span>
       </span>
     </>
   );
   if (onClick) {
     return (
-      <button type="button" onClick={onClick} aria-label="SocialBoost — ke beranda" className="flex items-center gap-2.5">
+      <button type="button" onClick={onClick} aria-label="SocialBoost — ke beranda" className="flex min-w-0 items-center gap-2.5">
         {inner}
       </button>
     );
   }
-  return <span className="flex items-center gap-2.5">{inner}</span>;
+  return <span className="flex min-w-0 items-center gap-2.5">{inner}</span>;
 }
 
 function ThemeToggle({ theme, onToggle }: { theme: string; onToggle: () => void }) {
