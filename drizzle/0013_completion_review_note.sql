@@ -1,0 +1,1 @@
+ALTER TABLE completions ADD COLUMN review_note TEXT NOT NULL DEFAULT '';

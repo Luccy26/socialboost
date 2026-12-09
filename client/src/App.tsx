@@ -24,6 +24,7 @@ Gift,
 Landmark,
 LayoutDashboard,
 LifeBuoy,
+Link2,
 ListTodo,
 Lock,
 LogOut,
@@ -43,6 +44,7 @@ Sun,
 Target,
 TrendingUp,
 Trophy,
+Upload,
 User,
 Users,
 Wallet,
@@ -64,6 +66,7 @@ type Completion = State["completions"][number];
 type Tx = State["transactions"][number];
 type AppUser = NonNullable<State["user"]>;
 type SupportTicket = State["tickets"][number];
+type LinkedAccount = State["linkedAccounts"][number];
 
 type Page =
   | "landing"
@@ -72,6 +75,7 @@ type Page =
   | "dashboard"
   | "tasks"
   | "my-tasks"
+  | "linked-accounts"
   | "wallet"
   | "withdraw"
   | "referral"
@@ -225,7 +229,7 @@ function Logo({ onClick }: { onClick?: () => void }) {
       <span className="grad flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-white shadow-lg sm:h-9 sm:w-9">
         <Zap size={19} fill="currentColor" />
       </span>
-      <span className="truncate font-display text-base font-extrabold tracking-tight sm:text-lg">
+      <span className="truncate font-display text-sm font-extrabold tracking-tight sm:text-lg">
         Social<span className="grad-text">Boost</span>
       </span>
     </>
@@ -319,10 +323,255 @@ function completionFor(state: State, taskId: number): Completion | undefined {
   return rows.find((c) => c.status !== "rejected") ?? rows[0];
 }
 
+// Linked accounts: a worker must have an approved linked account for a
+// platform before starting tasks there. Rows arrive newest first; the
+// active account is the newest approved one (a pending replacement does
+// not deactivate it until admin approves the replacement).
+function activeLinkedAccount(state: State, platform: string): LinkedAccount | undefined {
+  return state.linkedAccounts.find(
+    (a) => a.platform === platform && a.status === "approved",
+  );
+}
+
+function latestLinkedAccount(state: State, platform: string): LinkedAccount | undefined {
+  return state.linkedAccounts.find((a) => a.platform === platform);
+}
+
+function LinkedStatusBadge({ status }: { status: string }) {
+  const map: Record<string, { label: string; cls: string }> = {
+    pending: {
+      label: "Menunggu Verifikasi",
+      cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+    },
+    approved: {
+      label: "Disetujui",
+      cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+    },
+    rejected: {
+      label: "Ditolak",
+      cls: "bg-rose-500/15 text-rose-600 dark:text-rose-400",
+    },
+    none: { label: "Belum ditautkan", cls: "bg-zinc-500/15 text-zinc-500" },
+  };
+  const item = map[status] ?? map.none;
+  return (
+    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-bold ${item?.cls ?? ""}`}>
+      {item?.label ?? status}
+    </span>
+  );
+}
+
+// Reads an uploaded profile screenshot and shrinks it (max 1600px, then
+// smaller/lossier only if still too big) so it fits the server size cap
+// while the username on the profile stays readable for admin.
+async function proofImageFileToDataUrl(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  try {
+    let scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("canvas tidak tersedia");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, width, height);
+      context.drawImage(bitmap, 0, 0, width, height);
+      const jpeg = canvas.toDataURL("image/jpeg", 0.85);
+      if (jpeg.length <= 1_200_000) return jpeg;
+      scale *= 0.75;
+    }
+    throw new Error("gambar terlalu besar");
+  } finally {
+    bitmap.close();
+  }
+}
+
+// Profile screenshot thumbnail that expands to a full-screen view on tap,
+// so admin can read the username/photo on the proof before deciding.
+function ProofScreenshot({ src, alt }: { src: string; alt: string }) {
+  const [open, setOpen] = useState(false);
+  if (!src) return null;
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        aria-label={`Perbesar ${alt}`}
+        className="block overflow-hidden rounded-2xl border border-[var(--border)]"
+      >
+        <img src={src} alt={alt} className="max-h-56 w-full object-cover object-top" />
+      </button>
+      {open && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={alt}
+          onClick={() => setOpen(false)}
+        >
+          <img
+            src={src}
+            alt={alt}
+            className="max-h-[90vh] max-w-full rounded-2xl object-contain"
+          />
+          <button
+            type="button"
+            aria-label="Tutup screenshot"
+            onClick={() => setOpen(false)}
+            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white"
+          >
+            <X size={19} />
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function CountBadge({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return (
+    <span className="grad ml-auto flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] font-extrabold text-white">
+      {count}
+    </span>
+  );
+}
+
+// Everything waiting for admin review, as labelled counts for badges.
+function adminAlertItems(state: State): Array<{ label: string; count: number }> {
+  const alerts = state.admin?.alerts;
+  if (!alerts) return [];
+  return [
+    { label: "Bukti tugas baru", count: alerts.taskProofs },
+    { label: "Penarikan baru", count: alerts.withdrawals },
+    { label: "Top-up pengiklan baru", count: alerts.topups },
+    { label: "Pembayaran pesanan menunggu verifikasi", count: alerts.orderPayments },
+    { label: "Pesanan siap ditugaskan ke pekerja", count: alerts.ordersReadyToAssign },
+    { label: "Tiket Dukungan baru/menunggu balasan", count: alerts.tickets },
+    { label: "Penautan akun menunggu verifikasi", count: alerts.linkedAccounts },
+    { label: "Pengguna menunggu verifikasi email", count: alerts.unverifiedUsers },
+  ].filter((item) => item.count > 0);
+}
+
+function AdminAlertsCard({ ctx, showButton = true }: { ctx: Ctx; showButton?: boolean }) {
+  const items = adminAlertItems(ctx.state);
+  const total = ctx.state.admin?.alerts.total ?? 0;
+  if (!ctx.state.admin || total === 0) return null;
+  return (
+    <section className="card mt-5 p-5" aria-label="Pemberitahuan admin">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="grad relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-white">
+          <Bell size={20} />
+          <span className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1 text-[11px] font-extrabold text-white">
+            {total}
+          </span>
+        </span>
+        <div className="min-w-[200px] flex-1">
+          <h2 className="font-display text-lg font-extrabold">
+            Pemberitahuan admin — {total} belum ditinjau
+          </h2>
+          <p className="text-sm text-[var(--dim)]">
+            Ada aktivitas baru yang menunggu kamu di Panel Admin.
+          </p>
+        </div>
+        {showButton && (
+          <button type="button" onClick={() => ctx.go("admin")} className="btn-primary !py-2">
+            Buka Panel Admin
+          </button>
+        )}
+      </div>
+      <ul className="mt-4 flex flex-wrap gap-2">
+        {items.map((item) => (
+          <li
+            key={item.label}
+            className="inline-flex items-center gap-2 rounded-full bg-[var(--soft)] px-3 py-1.5 text-sm font-bold"
+          >
+            {item.label}
+            <span className="grad flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] font-extrabold text-white">
+              {item.count}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function EmailUnverifiedBanner({ ctx }: { ctx: Ctx }) {
+  if (!ctx.user || ctx.user.emailVerified) return null;
+  return (
+    <section
+      className="mt-5 rounded-[var(--radius)] border border-amber-500/40 bg-amber-500/10 p-5"
+      aria-label="Email belum terverifikasi"
+    >
+      <p className="flex flex-wrap items-center gap-2 font-display font-extrabold text-amber-700 dark:text-amber-400">
+        <Mail size={18} /> Email belum terverifikasi
+      </p>
+      <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
+        Email <strong className="text-[var(--text)]">{ctx.user.email}</strong> belum
+        terverifikasi admin. Akun yang belum terverifikasi tidak bisa mengerjakan
+        tugas dan tidak bisa menarik saldo. Minta admin memverifikasi email kamu
+        lewat halaman Dukungan atau Telegram resmi SocialBoost.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" onClick={() => ctx.go("support")} className="btn-primary !px-4 !py-2 text-sm">
+          Minta Verifikasi di Dukungan
+        </button>
+        <TelegramSupportButton url={ctx.state.settings.supportTelegramUrl} />
+      </div>
+    </section>
+  );
+}
+
+// Admin transfer proof on a completed withdrawal: screenshot, link, or
+// transfer reference number.
+function TransferProofView({ proof }: { proof: string }) {
+  if (!proof) return null;
+  if (proof.startsWith("data:image/")) {
+    return (
+      <div className="mt-2">
+        <p className="mb-1.5 text-xs font-bold text-emerald-600 dark:text-emerald-400">
+          Bukti transfer dari admin:
+        </p>
+        <ProofScreenshot src={proof} alt="Bukti transfer penarikan dari admin" />
+      </div>
+    );
+  }
+  return (
+    <p className="mt-2 break-all text-sm">
+      <span className="font-bold text-emerald-600 dark:text-emerald-400">
+        Bukti transfer dari admin:{" "}
+      </span>
+      {/^https?:\/\//i.test(proof) ? (
+        <a
+          href={proof}
+          target="_blank"
+          rel="noreferrer"
+          className="font-semibold text-[var(--accent)] hover:underline"
+        >
+          {proof}
+        </a>
+      ) : (
+        <strong>{proof}</strong>
+      )}
+    </p>
+  );
+}
+
 function TaskCard({ ctx, task }: { ctx: Ctx; task: Task }) {
   const meta = platformMeta(task.platform);
   const completion = ctx.user ? completionFor(ctx.state, task.id) : undefined;
   const status = completion?.status;
+  // Starting a task requires an approved linked account for its platform.
+  const needsLink =
+    Boolean(ctx.user) &&
+    task.platform !== "website" &&
+    !activeLinkedAccount(ctx.state, task.platform);
+  const linkPending =
+    needsLink && latestLinkedAccount(ctx.state, task.platform)?.status === "pending";
   return (
     <article className="card fade-up flex flex-col gap-3 p-5 transition hover:-translate-y-0.5 hover:shadow-xl">
       <div className="flex items-start justify-between gap-3">
@@ -342,6 +591,12 @@ function TaskCard({ ctx, task }: { ctx: Ctx; task: Task }) {
           {task.campaignId !== null && (
             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--accent)]">
               <Megaphone size={11} /> Kampanye
+              {task.quotaLeft !== null ? ` · sisa ${task.quotaLeft}` : ""}
+            </span>
+          )}
+          {task.orderId !== null && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--accent)]">
+              <Megaphone size={11} /> Pesanan pengiklan
               {task.quotaLeft !== null ? ` · sisa ${task.quotaLeft}` : ""}
             </span>
           )}
@@ -369,6 +624,18 @@ function TaskCard({ ctx, task }: { ctx: Ctx; task: Task }) {
         ) : status === "in_progress" ? (
           <button type="button" onClick={() => ctx.openTask(task)} className="btn-primary !px-3.5 !py-2 text-sm">
             Lanjutkan
+          </button>
+        ) : ctx.user && !ctx.user.emailVerified ? (
+          <span className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500/15 px-3.5 py-2 text-sm font-bold text-amber-600 dark:text-amber-400">
+            <Mail size={15} /> Email belum terverifikasi
+          </span>
+        ) : needsLink ? (
+          <button
+            type="button"
+            onClick={() => ctx.go("linked-accounts")}
+            className="btn-ghost !px-3.5 !py-2 text-sm"
+          >
+            <Link2 size={15} /> {linkPending ? "Menunggu Verifikasi" : "Tautkan Akun Dulu"}
           </button>
         ) : (
           <button
@@ -448,7 +715,15 @@ function faqs(minWithdraw: number, referralBonus: number) {
   return [
   {
     q: "Bagaimana cara mendapatkan reward di SocialBoost?",
-    a: "Daftar akun, pilih tugas dari Instagram, TikTok, YouTube, atau Telegram, kerjakan sesuai instruksi, lalu kirim bukti (misalnya username kamu). Setelah admin menyetujui bukti, reward langsung masuk ke saldo dompet kamu.",
+    a: "Daftar akun, tautkan akun media sosialmu di halaman Akun Tertaut, lalu pilih tugas dari Instagram, TikTok, YouTube, atau Telegram, kerjakan sesuai instruksi dengan akun tertaut itu, dan kirim bukti yang mencantumkan username akun tertautmu. Setelah admin menyetujui bukti, reward langsung masuk ke saldo dompet kamu.",
+  },
+  {
+    q: "Kenapa saya harus menautkan akun dulu sebelum mengerjakan tugas?",
+    a: "Setiap platform ditautkan terpisah: misalnya untuk tugas Instagram, kamu wajib menautkan akun Instagram kamu dulu di halaman Akun Tertaut dengan mengisi username dan mengunggah screenshot profil (menunjukkan username dan foto profil) sebagai bukti akun itu milikmu. Akun yang ditautkan WAJIB publik (tidak privat) — akun privat akan langsung ditolak; untuk Telegram, akun/kanal harus bisa dilihat publik. Statusnya Menunggu Verifikasi sampai admin menyetujui; setelah Disetujui kamu bisa memulai tugas platform itu dengan akun tersebut. Bila ditolak, tautkan ulang dengan bukti yang benar. Mengganti akun juga harus diverifikasi lagi.",
+  },
+  {
+    q: "Kenapa email saya harus diverifikasi admin?",
+    a: "SocialBoost belum memakai layanan email otomatis, jadi email pengguna baru diverifikasi manual oleh admin. Selama statusnya \u201cEmail belum terverifikasi\u201d, kamu belum bisa mengerjakan tugas dan belum bisa menarik saldo. Minta verifikasi lewat halaman Dukungan atau Telegram resmi SocialBoost; setelah admin memverifikasi, status berubah menjadi Email terverifikasi dan semua fitur pekerja terbuka.",
   },
   {
     q: "Berapa minimal penarikan saldo?",
@@ -476,7 +751,7 @@ function faqs(minWithdraw: number, referralBonus: number) {
   },
   {
     q: "Apa saja status pesanan pengiklan?",
-    a: "Menunggu Pembayaran (baru checkout, belum transfer), Menunggu Verifikasi (bukti pembayaran terkirim), Pembayaran Berhasil (terverifikasi admin), Sedang Diproses, lalu Selesai, Gagal, atau Refund. Bila pesanan gagal setelah pembayaran terverifikasi, admin dapat melakukan refund manual ke saldo pengiklan atau transfer manual.",
+    a: "Menunggu Pembayaran (baru checkout, belum transfer), Menunggu Verifikasi (bukti pembayaran terkirim), Pembayaran Berhasil (terverifikasi admin), Sedang Diproses (admin menugaskan pesanan ke pekerja dan progresnya mengikuti pengerjaan pekerja), lalu Selesai, Gagal, atau Refund. Pemenuhan dilakukan manual oleh admin/pekerja, jadi jumlah pesanan dibatasi maksimal 10.000 per pesanan dan pesanan besar membutuhkan waktu lebih lama. Bila pesanan gagal setelah pembayaran terverifikasi, admin dapat melakukan refund manual ke saldo pengiklan atau transfer manual.",
   },
   {
     q: "Apa itu level dan XP?",
@@ -550,7 +825,7 @@ function LegalPage({ ctx, kind }: { ctx: Ctx; kind: "terms" | "privacy" }) {
           {
             title: "3. Tugas dan bukti pengerjaan",
             body: [
-              "Kerjakan tugas sesuai instruksi dan kirim bukti yang benar (misalnya username akunmu). Reward hanya masuk saldo setelah admin menyetujui bukti; bukti yang ditolak dapat dikerjakan ulang bila tugas masih tersedia.",
+              "Sebelum memulai tugas di sebuah platform (Instagram, TikTok, YouTube, Telegram), kamu wajib menautkan akun platform itu di halaman Akun Tertaut dengan username dan screenshot profil sebagai bukti kepemilikan, dan penautan itu harus disetujui admin. Akun yang ditautkan WAJIB publik (tidak privat); akun privat akan langsung ditolak, dan untuk Telegram akun/kanal harus bisa dilihat publik. Satu akun media sosial hanya boleh ditautkan oleh satu pengguna. Kerjakan tugas dengan akun tertaut yang disetujui dan kirim bukti yang mencantumkan username akun tertaut tersebut. Reward hanya masuk saldo setelah admin menyetujui bukti; bukti yang ditolak dapat dikerjakan ulang bila tugas masih tersedia.",
               "Akun yang sudah di-follow, di-subscribe, atau grup/channel yang sudah di-join harus dipertahankan minimal 7 hari. Membatalkan tindakan itu lebih awal dapat membuat reward dibatalkan.",
             ],
           },
@@ -586,7 +861,7 @@ function LegalPage({ ctx, kind }: { ctx: Ctx; kind: "terms" | "privacy" }) {
           {
             title: "1. Data yang kami kumpulkan",
             body: [
-              "Data akun: nama, email, dan kata sandi yang disimpan dalam bentuk hash (bukan teks asli). Data aktivitas: tugas yang dikerjakan, bukti pengerjaan (misalnya username), saldo, transaksi, referral, dan notifikasi.",
+              "Data akun: nama, email, dan kata sandi yang disimpan dalam bentuk hash (bukan teks asli). Data aktivitas: tugas yang dikerjakan, bukti pengerjaan (misalnya username), saldo, transaksi, referral, dan notifikasi. Data akun tertaut: username Instagram/TikTok/YouTube/Telegram yang kamu tautkan dan screenshot profil yang kamu unggah sebagai bukti kepemilikan, yang hanya dilihat admin untuk verifikasi penautan akun.",
               "Data penarikan: metode, nama pemilik, dan nomor e-wallet/bank tujuan yang kamu isi saat mengajukan penarikan. Data pengiklan: pesanan layanan, link target, saldo pengiklan, dan bukti pembayaran/transfer yang kamu kirim. Data Dukungan: nama, email, kategori, judul tiket, dan isi percakapan tiket yang kamu kirim.",
             ],
           },
@@ -675,25 +950,35 @@ function LegalPage({ ctx, kind }: { ctx: Ctx; kind: "terms" | "privacy" }) {
 }
 
 function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; onToggleTheme: () => void }) {
-  const tasks = ctx.state.tasks;
+  // Only tasks with a filled target URL count as active on the landing
+  // page; link-less tasks are not counted or shown as available.
+  const tasks = ctx.state.tasks.filter((t) => t.targetUrl.trim() !== "");
   const popular = [...tasks].sort((a, b) => b.popular - a.popular || b.reward - a.reward).slice(0, 6);
   const minReward = tasks.length ? Math.min(...tasks.map((t) => t.reward)) : 0;
   return (
     <div className="flex min-h-screen flex-col">
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/85 pt-safe backdrop-blur">
-        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-2 px-3 py-3 sm:gap-3 sm:px-6">
           <Logo />
           <nav className="hidden items-center gap-6 text-sm font-semibold text-[var(--dim)] md:flex" aria-label="Navigasi utama">
             <button type="button" onClick={() => ctx.go("tasks")} className="hover:text-[var(--accent)]">Tugas</button>
             <button type="button" onClick={() => ctx.go("faq")} className="hover:text-[var(--accent)]">FAQ</button>
             <button type="button" onClick={() => ctx.go("support")} className="hover:text-[var(--accent)]">Dukungan</button>
           </nav>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <ThemeToggle theme={theme} onToggle={onToggleTheme} />
-            <button type="button" onClick={() => ctx.go("login")} className="btn-ghost hidden !py-2 sm:inline-flex">
+            <button
+              type="button"
+              onClick={() => ctx.go("login")}
+              className="btn-ghost whitespace-nowrap !px-2.5 !py-2 text-sm sm:!px-5"
+            >
               Masuk
             </button>
-            <button type="button" onClick={() => ctx.go("register")} className="btn-primary whitespace-nowrap !px-3.5 !py-2 sm:!px-5">
+            <button
+              type="button"
+              onClick={() => ctx.go("register")}
+              className="btn-primary whitespace-nowrap !px-3 !py-2 text-sm sm:!px-5"
+            >
               Daftar Gratis
             </button>
           </div>
@@ -808,8 +1093,8 @@ function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; o
               {
                 step: "2",
                 icon: <Target size={22} />,
-                title: "Kerjakan tugas",
-                body: "Pilih tugas Instagram, TikTok, YouTube, atau Telegram, kerjakan sesuai instruksi, lalu kirim bukti username kamu.",
+                title: "Tautkan akun & kerjakan tugas",
+                body: "Tautkan akun Instagram, TikTok, YouTube, atau Telegram kamu (username + screenshot profil) dan tunggu persetujuan admin, lalu kerjakan tugas dengan akun tertaut itu dan kirim bukti username-nya.",
               },
               {
                 step: "3",
@@ -962,6 +1247,8 @@ function AuthPage({
   const [agreed, setAgreed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const telegramUrl =
+    ctx.state.settings.supportTelegramUrl || "https://t.me/socialboostind";
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -997,7 +1284,7 @@ function AuthPage({
   return (
     <div className="flex min-h-screen flex-col">
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/85 pt-safe backdrop-blur">
-        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-2 px-3 py-3 sm:gap-3 sm:px-6">
           <Logo onClick={() => ctx.go("landing")} />
           <nav className="hidden items-center gap-6 text-sm font-semibold text-[var(--dim)] md:flex" aria-label="Navigasi utama">
             <button type="button" onClick={() => ctx.go("tasks")} className="hover:text-[var(--accent)]">Tugas</button>
@@ -1028,7 +1315,7 @@ function AuthPage({
           </h1>
           <p className="mt-1.5 text-sm text-[var(--dim)]">
             {mode === "register"
-              ? "Daftar gratis, kerjakan tugas, kumpulkan reward."
+              ? "Daftar gratis. Setelah daftar, email kamu diverifikasi admin dulu sebelum bisa mengerjakan tugas atau menarik saldo."
               : "Masuk untuk melanjutkan tugas dan mengecek saldo kamu."}
           </p>
           <form onSubmit={submit} className="mt-7 flex w-full flex-col gap-4">
@@ -1110,15 +1397,42 @@ function AuthPage({
               </div>
             )}
             {mode === "login" && (
-              <div className="-mt-1 text-right">
-                <button
-                  type="button"
-                  onClick={onForgotPassword}
-                  className="text-sm font-bold text-[var(--accent)] hover:underline"
-                >
-                  Lupa kata sandi?
-                </button>
-              </div>
+              <>
+                <div className="-mt-1 text-right">
+                  <button
+                    type="button"
+                    onClick={onForgotPassword}
+                    className="text-sm font-bold text-[var(--accent)] hover:underline"
+                  >
+                    Lupa kata sandi?
+                  </button>
+                </div>
+                <div className="rounded-xl bg-[var(--soft)] px-4 py-3 text-sm leading-relaxed text-[var(--dim)]">
+                  <p>
+                    <span className="font-bold text-[var(--text)]">
+                      Reset kata sandi dilakukan manual oleh admin
+                    </span>{" "}
+                    — tidak ada reset mandiri. Hubungi admin lewat{" "}
+                    <button
+                      type="button"
+                      onClick={onForgotPassword}
+                      className="font-bold text-[var(--accent)] hover:underline"
+                    >
+                      halaman Dukungan
+                    </button>{" "}
+                    atau Telegram resmi SocialBoost{" "}
+                    <a
+                      href={telegramUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="break-all font-bold text-[var(--accent)] hover:underline"
+                    >
+                      {telegramUrl}
+                    </a>
+                    .
+                  </p>
+                </div>
+              </>
             )}
             {mode === "register" && (
               <label htmlFor="auth-agree" className="flex cursor-pointer items-start gap-2.5 text-sm text-[var(--dim)]">
@@ -1261,6 +1575,26 @@ function DashboardPage({ ctx }: { ctx: Ctx }) {
         </div>
       </section>
 
+      <AdminAlertsCard ctx={ctx} />
+      <EmailUnverifiedBanner ctx={ctx} />
+
+      {PLATFORMS.some((p) => !activeLinkedAccount(ctx.state, p.id)) && (
+        <section className="card mt-5 flex flex-wrap items-center justify-between gap-3 p-5">
+          <p className="max-w-2xl text-sm font-semibold">
+            <Link2 size={16} className="mr-1.5 inline text-[var(--accent)]" />
+            Tautkan akun media sosialmu dulu — tugas di sebuah platform hanya
+            bisa dimulai setelah akun platform itu ditautkan dan Disetujui admin.
+          </p>
+          <button
+            type="button"
+            onClick={() => ctx.go("linked-accounts")}
+            className="btn-primary !py-2"
+          >
+            Akun Tertaut
+          </button>
+        </section>
+      )}
+
       <section className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
           { icon: <Coins size={19} />, value: fmtRp(user.totalEarned), label: "Total reward" },
@@ -1379,6 +1713,27 @@ function TasksPage({ ctx }: { ctx: Ctx }) {
         {filtered.length} tugas tersedia. Reward masuk setelah bukti disetujui admin.
       </p>
 
+      <EmailUnverifiedBanner ctx={ctx} />
+
+      {ctx.user &&
+        PLATFORMS.some((p) => !activeLinkedAccount(ctx.state, p.id)) && (
+          <div className="card mt-5 flex flex-wrap items-center justify-between gap-3 p-5">
+            <p className="max-w-2xl text-sm font-semibold">
+              <Link2 size={16} className="mr-1.5 inline text-[var(--accent)]" />
+              Tugas hanya bisa dimulai dengan akun yang sudah ditautkan dan
+              Disetujui admin. Tautkan akun Instagram, TikTok, YouTube, atau
+              Telegram kamu beserta screenshot profilnya.
+            </p>
+            <button
+              type="button"
+              onClick={() => ctx.go("linked-accounts")}
+              className="btn-primary !py-2"
+            >
+              Akun Tertaut
+            </button>
+          </div>
+        )}
+
       {!ctx.user && (
         <div className="card mt-5 flex flex-wrap items-center justify-between gap-3 p-5">
           <p className="text-sm font-semibold">Masuk atau daftar dulu untuk mulai mengerjakan tugas.</p>
@@ -1455,6 +1810,290 @@ function TasksPage({ ctx }: { ctx: Ctx }) {
   );
 }
 
+function LinkedPlatformCard({
+  ctx,
+  platform,
+}: {
+  ctx: Ctx;
+  platform: (typeof PLATFORMS)[number];
+}) {
+  const meta = platformMeta(platform.id);
+  const active = activeLinkedAccount(ctx.state, platform.id);
+  const latest = latestLinkedAccount(ctx.state, platform.id);
+  const pending = latest?.status === "pending" ? latest : undefined;
+  const [username, setUsername] = useState("");
+  const [proofImage, setProofImage] = useState("");
+  const [publicConfirmed, setPublicConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function onFile(file: File | undefined) {
+    if (!file) return;
+    setError("");
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      setError("Bukti harus berupa gambar screenshot profil (PNG, JPG, atau WebP).");
+      return;
+    }
+    try {
+      setProofImage(await proofImageFileToDataUrl(file));
+    } catch {
+      setError("Gambar tidak bisa dibaca. Coba screenshot profil lain (PNG/JPG/WebP).");
+    }
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (username.trim().length < 1) {
+      return setError(`Username ${platform.label} wajib diisi.`);
+    }
+    if (!proofImage) {
+      return setError(
+        "Unggah bukti screenshot profil akun kamu yang menunjukkan username dan foto profil.",
+      );
+    }
+    if (!publicConfirmed) {
+      return setError(
+        "Centang konfirmasi \"Akun saya publik, bukan privat\" sebelum mengirim pengajuan penautan. Akun yang ditautkan WAJIB publik (tidak privat). Akun privat akan langsung ditolak.",
+      );
+    }
+    setBusy(true);
+    setError("");
+    const result = await ctx.run(() =>
+      api.submitLinkedAccount({
+        token: ctx.token,
+        platform: platform.id,
+        username: username.trim(),
+        proofImage,
+        publicConfirmed: true,
+      }),
+    );
+    setBusy(false);
+    if (result.success) {
+      setUsername("");
+      setProofImage("");
+      setPublicConfirmed(false);
+    } else {
+      setError(result.message);
+    }
+  }
+
+  return (
+    <section className="card p-5 sm:p-6" aria-label={`Akun ${platform.label} tertaut`}>
+      <div className="flex items-start justify-between gap-3">
+        <span
+          className="flex h-12 w-12 items-center justify-center rounded-2xl"
+          style={{ background: meta.soft, color: meta.color }}
+        >
+          <PlatformIcon platform={platform.id} size={24} />
+        </span>
+        <LinkedStatusBadge
+          status={active ? "approved" : (latest?.status ?? "none")}
+        />
+      </div>
+      <h2 className="mt-3 font-display text-lg font-extrabold">{platform.label}</h2>
+      {active ? (
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Akun tertaut:{" "}
+          <strong className="text-[var(--text)]">@{active.username}</strong> — kamu
+          bisa memulai tugas {platform.label} dengan akun ini.
+        </p>
+      ) : pending ? (
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Akun <strong className="text-[var(--text)]">@{pending.username}</strong>{" "}
+          sedang Menunggu Verifikasi admin. Tugas {platform.label} bisa dimulai
+          setelah disetujui.
+        </p>
+      ) : latest?.status === "rejected" ? (
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Penautan @{latest.username} ditolak admin
+          {latest.adminNote ? `: ${latest.adminNote}` : ""}
+          {latest.adminNote.startsWith("Akun privat")
+            ? ". Tautkan ulang setelah akunmu publik."
+            : ". Tautkan ulang dengan screenshot profil yang benar."}
+        </p>
+      ) : (
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Belum ada akun {platform.label} tertaut. Tautkan akunmu dan tunggu
+          persetujuan admin sebelum memulai tugas {platform.label}.
+        </p>
+      )}
+      {active && pending && (
+        <p className="mt-2 rounded-xl bg-amber-500/10 px-3.5 py-2.5 text-sm font-semibold text-amber-600 dark:text-amber-400">
+          Penggantian ke @{pending.username} sedang Menunggu Verifikasi. Akun
+          @{active.username} tetap bisa dipakai sampai penggantian disetujui.
+        </p>
+      )}
+
+      {!pending && (
+        <form onSubmit={submit} className="mt-4">
+          <label
+            htmlFor={`linked-username-${platform.id}`}
+            className="mb-1.5 block text-sm font-bold"
+          >
+            {platform.id === "youtube"
+              ? "Handle channel YouTube kamu"
+              : `Username ${platform.label} kamu`}
+          </label>
+          <input
+            id={`linked-username-${platform.id}`}
+            className="input"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            placeholder={
+              platform.id === "youtube" ? "@namachannel" : "@username"
+            }
+            autoComplete="off"
+            {...FIELDS.submitLinkedAccount.username}
+          />
+          <label
+            htmlFor={`linked-proof-${platform.id}`}
+            className="mb-1.5 mt-4 block text-sm font-bold"
+          >
+            Bukti screenshot profil
+          </label>
+          <p className="mb-2 text-sm text-[var(--dim)]">
+            Unggah screenshot halaman profil akun {platform.label} kamu yang
+            menunjukkan username dan foto profil, sebagai bukti akun itu milikmu.
+          </p>
+          <input
+            id={`linked-proof-${platform.id}`}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="input"
+            aria-label={`Unggah screenshot profil ${platform.label}`}
+            onChange={(e) => void onFile(e.target.files?.[0])}
+          />
+          {proofImage && (
+            <div className="mt-3">
+              <ProofScreenshot
+                src={proofImage}
+                alt={`Screenshot profil ${platform.label} yang akan dikirim`}
+              />
+              <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+                Ketuk gambar untuk memperbesar. Pastikan username terlihat jelas.
+              </p>
+            </div>
+          )}
+          <p className="mt-4 rounded-xl bg-amber-500/10 px-3.5 py-2.5 text-sm font-semibold text-amber-600 dark:text-amber-400">
+            Akun yang ditautkan WAJIB publik (tidak privat). Akun privat akan
+            langsung ditolak.
+            {platform.id === "telegram"
+              ? " Untuk Telegram, akun/kanal harus bisa dilihat publik."
+              : ""}
+          </p>
+          <label
+            htmlFor={`linked-public-${platform.id}`}
+            className="mt-3 flex cursor-pointer items-start gap-2.5 text-sm font-semibold"
+          >
+            <input
+              id={`linked-public-${platform.id}`}
+              type="checkbox"
+              aria-label={`Akun saya publik, bukan privat (${platform.label})`}
+              checked={publicConfirmed}
+              onChange={(e) => setPublicConfirmed(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-[#f72585]"
+            />
+            <span>Akun saya publik, bukan privat</span>
+          </label>
+          {error && (
+            <p
+              role="alert"
+              className="mt-3 rounded-xl bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-600 dark:text-rose-400"
+            >
+              {error}
+            </p>
+          )}
+          <button type="submit" disabled={busy} className="btn-primary mt-4 w-full !py-3">
+            <Upload size={16} />
+            {busy
+              ? "Mengirim…"
+              : active
+                ? `Ganti Akun ${platform.label}`
+                : latest?.status === "rejected"
+                  ? `Tautkan Ulang Akun ${platform.label}`
+                  : `Tautkan Akun ${platform.label}`}
+          </button>
+          {active && (
+            <p className="mt-2 text-center text-xs text-[var(--dim)]">
+              Akun pengganti harus diverifikasi admin lagi sebelum bisa dipakai.
+            </p>
+          )}
+        </form>
+      )}
+    </section>
+  );
+}
+
+function LinkedAccountsPage({ ctx }: { ctx: Ctx }) {
+  const history = ctx.state.linkedAccounts;
+  return (
+    <div className="fade-up">
+      <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Akun Tertaut</h1>
+      <p className="mt-1 max-w-3xl text-sm text-[var(--dim)]">
+        Sebelum memulai tugas di sebuah platform, kamu wajib menautkan akun
+        platform itu ke SocialBoost dan menunggu persetujuan admin. Isi username
+        akunmu dan unggah screenshot profilnya sebagai bukti akun itu milikmu.
+        Setiap platform ditautkan terpisah.
+      </p>
+      <p
+        role="note"
+        className="mt-4 max-w-3xl rounded-2xl bg-amber-500/10 px-4 py-3 text-sm font-bold text-amber-600 dark:text-amber-400"
+      >
+        Syarat wajib: Akun yang ditautkan WAJIB publik (tidak privat). Akun
+        privat akan langsung ditolak. Berlaku untuk Instagram, TikTok,
+        YouTube, dan Telegram — untuk Telegram, akun/kanal harus bisa dilihat
+        publik.
+      </p>
+      <div className="mt-6 grid gap-4 md:grid-cols-2">
+        {PLATFORMS.map((platform) => (
+          <LinkedPlatformCard key={platform.id} ctx={ctx} platform={platform} />
+        ))}
+      </div>
+
+      <section className="card mt-6 p-5 sm:p-6">
+        <SectionTitle title="Riwayat penautan akun" />
+        {history.length ? (
+          <ul className="flex flex-col gap-3">
+            {history.map((row) => {
+              const meta = platformMeta(row.platform);
+              return (
+                <li
+                  key={row.id}
+                  className="flex flex-wrap items-center gap-4 rounded-2xl border border-[var(--border)] p-4"
+                >
+                  <span
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                    style={{ background: meta.soft, color: meta.color }}
+                  >
+                    <PlatformIcon platform={row.platform} size={21} />
+                  </span>
+                  <div className="min-w-[180px] flex-1">
+                    <p className="font-display font-bold">
+                      {meta.label} · @{row.username}
+                    </p>
+                    <p className="text-sm text-[var(--dim)]">
+                      Diajukan {fmtDateTime(row.createdAt)}
+                      {row.reviewedAt
+                        ? ` · ditinjau ${fmtDateTime(row.reviewedAt)}`
+                        : ""}
+                      {row.adminNote ? ` · catatan admin: ${row.adminNote}` : ""}
+                    </p>
+                  </div>
+                  <LinkedStatusBadge status={row.status} />
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">
+            Belum ada pengajuan penautan akun. Tautkan akun pertamamu di atas.
+          </p>
+        )}
+      </section>
+    </div>
+  );
+}
+
 function MyTasksPage({ ctx }: { ctx: Ctx }) {
   const [filter, setFilter] = useState<string>("all");
   const taskById = new Map(ctx.state.tasks.map((t) => [t.id, t]));
@@ -1506,6 +2145,10 @@ function MyTasksPage({ ctx }: { ctx: Ctx }) {
                     {c.submittedAt ? ` · bukti dikirim ${fmtDateTime(c.submittedAt)}` : ""}
                     {c.reviewedAt ? ` · ditinjau ${fmtDateTime(c.reviewedAt)}` : ""}
                     {c.proof ? ` · bukti: ${c.proof}` : ""}
+                    {c.linkedUsername ? ` · akun tertaut: @${c.linkedUsername}` : ""}
+                    {c.status === "rejected" && c.reviewNote
+                      ? ` · alasan penolakan: ${c.reviewNote}`
+                      : ""}
                   </p>
                 </div>
                 <span className="font-display font-extrabold text-[var(--accent)]">{fmtRp(c.reward)}</span>
@@ -1639,6 +2282,10 @@ function WithdrawPage({ ctx }: { ctx: Ctx }) {
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError("");
+    if (!user.emailVerified)
+      return setError(
+        "Email belum terverifikasi. Akun yang belum terverifikasi tidak bisa menarik saldo. Minta admin memverifikasi email kamu lewat Dukungan/Telegram.",
+      );
     if (amountNum < minWithdraw) return setError(`Penarikan minimal ${fmtRp(minWithdraw)}.`);
     if (amountNum > user.balance) return setError("Saldo tidak cukup untuk penarikan ini.");
     if (accountName.trim().length < 2) return setError("Nama pemilik akun wajib diisi.");
@@ -1669,6 +2316,8 @@ function WithdrawPage({ ctx }: { ctx: Ctx }) {
         Tarik saldo ke e-wallet atau bank. Minimal {fmtRp(minWithdraw)}, diproses manual oleh admin (Pending → Processing → Completed).
       </p>
 
+      <EmailUnverifiedBanner ctx={ctx} />
+
       <div className="mt-6 grid gap-5 lg:grid-cols-[1fr_380px]">
         <form onSubmit={submit} className="card p-6 sm:p-7">
           <div className="flex items-center justify-between rounded-2xl bg-[var(--soft)] px-5 py-4">
@@ -1688,6 +2337,9 @@ function WithdrawPage({ ctx }: { ctx: Ctx }) {
             placeholder="Contoh: 25000"
             {...FIELDS.requestWithdraw.amount} type="text"
           />
+          <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+            Minimal penarikan {fmtRp(minWithdraw)}.
+          </p>
           <div className="mt-2.5 flex flex-wrap gap-2">
             {[minWithdraw, minWithdraw * 2, 50000, 100000].filter((v, i, a) => a.indexOf(v) === i).map((v) => (
               <button
@@ -1781,6 +2433,7 @@ function WithdrawPage({ ctx }: { ctx: Ctx }) {
                   <p className="text-xs text-[var(--dim)]">
                     a.n. {w.accountName} · {fmtDateTime(w.createdAt)}
                   </p>
+                  <TransferProofView proof={w.transferProof} />
                 </li>
               ))}
             </ul>
@@ -1975,6 +2628,7 @@ function ProfilePage({ ctx, onLogout }: { ctx: Ctx; onLogout: () => void }) {
   }
 
   const menu: Array<{ page: Page; label: string; icon: ReactNode }> = [
+    { page: "linked-accounts", label: "Akun Tertaut", icon: <Link2 size={18} /> },
     { page: "withdraw", label: "Withdraw", icon: <ArrowDownToLine size={18} /> },
     { page: "referral", label: "Referral", icon: <Users size={18} /> },
     { page: "transactions", label: "Riwayat Transaksi", icon: <ReceiptText size={18} /> },
@@ -2006,6 +2660,15 @@ function ProfilePage({ ctx, onLogout }: { ctx: Ctx; onLogout: () => void }) {
                 <ShieldCheck size={12} /> Admin
               </span>
             )}
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-extrabold ${
+                user.emailVerified
+                  ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                  : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+              }`}
+            >
+              <Mail size={12} /> {user.emailVerified ? "Email terverifikasi" : "Email belum terverifikasi"}
+            </span>
           </div>
           <p className="mt-0.5 text-sm text-[var(--dim)]">{user.email}</p>
           <p className="text-sm text-[var(--dim)]">
@@ -2027,6 +2690,8 @@ function ProfilePage({ ctx, onLogout }: { ctx: Ctx; onLogout: () => void }) {
         </div>
       </section>
 
+      <EmailUnverifiedBanner ctx={ctx} />
+
       <nav className="card mt-5 divide-y divide-[var(--border)] p-2 lg:hidden" aria-label="Menu akun">
         {menu.map((item) => (
           <button
@@ -2037,6 +2702,9 @@ function ProfilePage({ ctx, onLogout }: { ctx: Ctx; onLogout: () => void }) {
           >
             <span className="text-[var(--accent)]">{item.icon}</span>
             <span className="flex-1">{item.label}</span>
+            {item.page === "admin" && (
+              <CountBadge count={ctx.state.admin?.alerts.total ?? 0} />
+            )}
             <ArrowRight size={16} className="text-[var(--dim)]" />
           </button>
         ))}
@@ -2131,6 +2799,29 @@ function TransactionsPage({ ctx }: { ctx: Ctx }) {
           </button>
         ))}
       </div>
+      {ctx.state.withdrawals.some((w) => w.transferProof) && (
+        <section className="card mt-5 p-6" aria-label="Bukti transfer penarikan">
+          <SectionTitle title="Bukti transfer penarikan" />
+          <ul className="flex flex-col gap-3">
+            {ctx.state.withdrawals
+              .filter((w) => w.transferProof)
+              .map((w) => (
+                <li key={w.id} className="rounded-2xl border border-[var(--border)] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-display font-extrabold">
+                      {fmtRp(w.amount)} ke {w.method.toUpperCase()}
+                    </span>
+                    <StatusBadge status={w.status} />
+                  </div>
+                  <p className="mt-1 text-sm text-[var(--dim)]">
+                    {w.accountNumber} a.n. {w.accountName} · {fmtDateTime(w.createdAt)}
+                  </p>
+                  <TransferProofView proof={w.transferProof} />
+                </li>
+              ))}
+          </ul>
+        </section>
+      )}
       {rows.length ? (
         <section className="card mt-5 px-6 py-2">
           <div className="divide-y divide-[var(--border)]">
@@ -2164,15 +2855,19 @@ function GuidePage({ ctx }: { ctx: Ctx }) {
       body: "Daftar dengan nama, email, dan kata sandi. Bila punya kode referral teman, masukkan saat mendaftar agar bonus referral tercatat.",
     },
     {
-      title: "2. Pilih dan kerjakan tugas",
-      body: "Buka Daftar Tugas, pilih tugas Instagram, TikTok, YouTube, atau Telegram, lalu ikuti instruksi dan tautan tujuannya dengan akun aslimu.",
+      title: "2. Tautkan akun media sosialmu",
+      body: "Di halaman Akun Tertaut, tautkan akun Instagram, TikTok, YouTube, dan/atau Telegram kamu: isi username dan unggah screenshot profil yang menunjukkan username dan foto profil. Akun yang ditautkan WAJIB publik (tidak privat) — akun privat akan langsung ditolak; untuk Telegram, akun/kanal harus bisa dilihat publik. Tugas di sebuah platform hanya bisa dimulai setelah penautan akun platform itu Disetujui admin.",
     },
     {
-      title: "3. Kirim bukti pengerjaan",
-      body: "Kirim bukti yang diminta, misalnya username akunmu. Status tugas menjadi Pending sampai admin memeriksa bukti tersebut.",
+      title: "3. Pilih dan kerjakan tugas",
+      body: "Buka Daftar Tugas, pilih tugas Instagram, TikTok, YouTube, atau Telegram, lalu ikuti instruksi dan tautan tujuannya dengan akun tertaut yang sudah disetujui.",
     },
     {
-      title: "4. Terima reward dan tarik saldo",
+      title: "4. Kirim bukti pengerjaan",
+      body: "Kirim bukti yang mencantumkan username akun tertautmu. Status tugas menjadi Pending sampai admin memeriksa bukti tersebut dan mencocokkannya dengan akun tertautmu.",
+    },
+    {
+      title: "5. Terima reward dan tarik saldo",
       body: `Bila bukti disetujui, reward masuk ke Wallet. Penarikan dapat diajukan mulai ${fmtRp(ctx.state.settings.minWithdraw)} ke DANA, OVO, GoPay, atau bank dan diproses manual oleh admin.`,
     },
   ];
@@ -3277,6 +3972,11 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
       {showCreate && (
         <form onSubmit={checkout} className="card mt-6 p-6">
           <SectionTitle title="Pesan layanan" />
+          <p className="mb-5 rounded-xl bg-amber-500/10 px-4 py-3 text-sm font-semibold leading-relaxed text-amber-700 dark:text-amber-400">
+            Pemenuhan dilakukan manual oleh admin/pekerja, bukan otomatis. Jumlah
+            pesanan dibatasi maksimal 10.000 per pesanan, dan pesanan besar
+            membutuhkan waktu lebih lama sampai selesai.
+          </p>
           <fieldset>
             <legend className="mb-2 text-sm font-bold">1. Pilih platform</legend>
             <div className="flex flex-wrap gap-2">
@@ -3818,6 +4518,31 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                       {order.refundNote ? ` · ${order.refundNote}` : ""}
                     </p>
                   )}
+                  {order.assignedTaskId !== null && (
+                    <div className="rounded-2xl border border-[var(--border)] p-4">
+                      <p className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold">
+                        <span>Progres pengerjaan pekerja</span>
+                        <span>
+                          {order.progressApproved.toLocaleString("id-ID")} /{" "}
+                          {order.quantity.toLocaleString("id-ID")} selesai
+                        </span>
+                      </p>
+                      <div className="mt-2">
+                        <ProgressBar
+                          pct={
+                            order.quantity > 0
+                              ? Math.round((order.progressApproved / order.quantity) * 100)
+                              : 0
+                          }
+                        />
+                      </div>
+                      <p className="mt-2 text-xs text-[var(--dim)]">
+                        Pesanan dibuka sebagai tugas untuk pekerja setelah pembayaran
+                        terverifikasi. {order.progressSubmitted} bukti sedang ditinjau
+                        admin; status berubah menjadi Selesai saat target tercapai.
+                      </p>
+                    </div>
+                  )}
                   {order.status === "awaiting_payment" && (
                     <div className="rounded-2xl border border-[var(--border)] p-4">
                       <p className="font-display text-sm font-bold">
@@ -4120,6 +4845,16 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
   const [supportTelegramInput, setSupportTelegramInput] = useState<string>(
     () => ctx.state.settings.supportTelegramUrl,
   );
+  const [linkedNotes, setLinkedNotes] = useState<Record<number, string>>({});
+  const [linkedPublicChecked, setLinkedPublicChecked] = useState<
+    Record<number, boolean>
+  >({});
+  const [submissionSearch, setSubmissionSearch] = useState("");
+  // Which worker's proof list is open in the review section. null = first
+  // worker by default; -1 = all closed. Only one worker opens at a time so
+  // proofs never mix between workers.
+  const [expandedWorkerId, setExpandedWorkerId] = useState<number | null>(null);
+  const [reviewNotes, setReviewNotes] = useState<Record<number, string>>({});
   const [selectedAdminTicketId, setSelectedAdminTicketId] = useState<number | null>(null);
   const [adminTicketFilter, setAdminTicketFilter] = useState("all");
   const [adminTicketSearch, setAdminTicketSearch] = useState("");
@@ -4153,7 +4888,9 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
   const [newServiceDescription, setNewServiceDescription] = useState("");
   const [newServicePrice, setNewServicePrice] = useState("");
   const [newServiceMin, setNewServiceMin] = useState("10");
-  const [newServiceMax, setNewServiceMax] = useState("100000");
+  const [newServiceMax, setNewServiceMax] = useState("10000");
+  const [withdrawalProofs, setWithdrawalProofs] = useState<Record<number, string>>({});
+  const [assignRewards, setAssignRewards] = useState<Record<number, string>>({});
   const [newServiceHint, setNewServiceHint] = useState("");
   const [topupInstructionsInput, setTopupInstructionsInput] = useState<string>(
     () => ctx.state.settings.topupInstructions,
@@ -4231,7 +4968,7 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
   async function saveSettings(e: FormEvent) {
     e.preventDefault();
     const value = Number(minInput.replace(/[^0-9]/g, "")) || 0;
-    if (value < 1000) return ctx.toast("Minimum withdraw paling rendah Rp1.000.", "error");
+    if (value < 10000) return ctx.toast("Minimum withdraw paling rendah Rp10.000.", "error");
     const result = await ctx.run(() =>
       api.adminUpdateSettings({ token: ctx.token, minWithdraw: value }),
     );
@@ -4349,6 +5086,44 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
   const filteredTx = admin.recentTransactions.filter(
     (t) => txFilter === "all" || t.type === txFilter,
   );
+  // Pending task proofs grouped per worker, so admin reviews one worker at
+  // a time instead of one mixed list. Search matches worker name/email,
+  // linked username, task title, or proof text.
+  const submissionGroups = (() => {
+    const query = submissionSearch.trim().toLowerCase();
+    const byWorker = new Map<
+      number,
+      {
+        userId: number;
+        userName: string;
+        userEmail: string;
+        items: typeof admin.submissions;
+      }
+    >();
+    for (const item of admin.submissions) {
+      const group = byWorker.get(item.userId) ?? {
+        userId: item.userId,
+        userName: item.userName,
+        userEmail: item.userEmail,
+        items: [],
+      };
+      group.items.push(item);
+      byWorker.set(item.userId, group);
+    }
+    const groups = [...byWorker.values()];
+    if (!query) return groups;
+    return groups.filter(
+      (group) =>
+        group.userName.toLowerCase().includes(query) ||
+        group.userEmail.toLowerCase().includes(query) ||
+        group.items.some(
+          (item) =>
+            item.linkedUsername.toLowerCase().includes(query.replace(/^@/, "")) ||
+            item.taskTitle.toLowerCase().includes(query) ||
+            item.proof.toLowerCase().includes(query),
+        ),
+    );
+  })();
   const filteredOrders = admin.orders.filter(
     (o) => orderFilter === "all" || o.status === orderFilter,
   );
@@ -4395,6 +5170,12 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
         "error",
       );
     }
+    if (maxQ > 10000) {
+      return ctx.toast(
+        "Jumlah maksimal paling tinggi 10.000 karena pemenuhan dilakukan manual oleh admin/pekerja.",
+        "error",
+      );
+    }
     setBusy(true);
     const result = await ctx.run(() =>
       api.adminCreateService({
@@ -4431,11 +5212,17 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
         </div>
       </div>
 
+      <AdminAlertsCard ctx={ctx} showButton={false} />
+
       <section className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Statistik website">
         {[
           { label: "Total pengguna", value: `${admin.totalUsers}` },
           { label: "Tugas aktif / total", value: `${admin.activeTasks}/${admin.totalTasks}` },
           { label: "Bukti Pending", value: `${admin.submissions.length}` },
+          {
+            label: "Penautan akun menunggu verifikasi",
+            value: `${admin.linkedAccountRequests.length}`,
+          },
           { label: "Penarikan Pending/Processing", value: `${admin.pendingWithdrawals.length}` },
           { label: "Reward tertunda", value: fmtRp(admin.pendingRewardTotal) },
           { label: "Total saldo pengguna", value: fmtRp(admin.totalUserBalance) },
@@ -4443,6 +5230,14 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
           {
             label: "Tiket dukungan menunggu balasan",
             value: `${admin.tickets.filter((ticket) => ticket.status === "open").length}`,
+          },
+          {
+            label: "Menunggu verifikasi email",
+            value: `${admin.alerts.unverifiedUsers}`,
+          },
+          {
+            label: "Pesanan siap ditugaskan ke pekerja",
+            value: `${admin.alerts.ordersReadyToAssign}`,
           },
         ].map((s) => (
           <div key={s.label} className="card p-5">
@@ -4475,7 +5270,7 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
           </button>
         </div>
         <p className="mt-3 text-sm text-[var(--dim)]">
-          Berlaku langsung untuk semua pengguna. Bonus referral saat ini {fmtRp(ctx.state.settings.referralBonus)} per teman aktif.
+          Berlaku langsung untuk semua pengguna, paling rendah Rp10.000. Bonus referral saat ini {fmtRp(ctx.state.settings.referralBonus)} per teman aktif.
         </p>
       </form>
 
@@ -4829,7 +5624,7 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
               {
                 label: "Email verifikasi & reset kata sandi",
                 detail:
-                  "Belum ada layanan email, jadi belum ada verifikasi email dan lupa kata sandi mandiri. Perlu penyedia email (mis. Resend/SMTP) saat deploy publik.",
+                  "Belum ada layanan email otomatis: pengguna baru berstatus Email belum terverifikasi dan tidak bisa mengerjakan tugas/menarik saldo sampai admin memverifikasi manual di Kelola pengguna. Reset kata sandi juga manual lewat Dukungan/Telegram.",
                 ready: false,
               },
               {
@@ -4868,48 +5663,380 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
       </section>
 
       <section className="card mt-6 p-6">
-        <SectionTitle title={`Bukti tugas Pending (${admin.submissions.length})`} />
-        {admin.submissions.length ? (
-          <ul className="flex flex-col gap-3">
-            {admin.submissions.map((s) => (
-              <li key={s.id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-[var(--border)] p-4">
-                <span
-                  className="flex h-11 w-11 items-center justify-center rounded-xl"
-                  style={{ background: platformMeta(s.platform).soft, color: platformMeta(s.platform).color }}
+        <SectionTitle
+          title={`Verifikasi penautan akun (${admin.linkedAccountRequests.length})`}
+        />
+        <p className="mb-4 text-sm text-[var(--dim)]">
+          Pekerja wajib menautkan akunnya per platform sebelum memulai tugas,
+          dan akun yang ditautkan WAJIB publik (tidak privat). Periksa
+          screenshot profilnya — username dan foto profil harus sesuai dengan
+          username yang diajukan — dan centang checklist akun publik setelah
+          memeriksanya dari screenshot profil dan dari akunnya langsung, lalu
+          setujui atau tolak. Akun privat langsung ditolak.
+        </p>
+        {admin.linkedAccountRequests.length ? (
+          <ul className="grid gap-4 md:grid-cols-2">
+            {admin.linkedAccountRequests.map((row) => {
+              const meta = platformMeta(row.platform);
+              return (
+                <li
+                  key={row.id}
+                  className="rounded-2xl border border-[var(--border)] p-4"
                 >
-                  <PlatformIcon platform={s.platform} size={21} />
-                </span>
-                <div className="min-w-[200px] flex-1">
-                  <p className="font-display font-bold">{s.taskTitle}</p>
-                  <p className="text-sm text-[var(--dim)]">
-                    {s.userName} ({s.userEmail}) · bukti: <strong className="text-[var(--text)]">{s.proof}</strong>
-                    {s.submittedAt ? ` · ${fmtDateTime(s.submittedAt)}` : ""}
-                  </p>
-                </div>
-                <span className="font-display font-extrabold text-[var(--accent)]">{fmtRp(s.reward)}</span>
-                <div className="flex gap-2">
+                  <div className="flex items-start gap-3">
+                    <span
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                      style={{ background: meta.soft, color: meta.color }}
+                    >
+                      <PlatformIcon platform={row.platform} size={21} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-display font-bold">
+                        {meta.label} · @{row.username}
+                      </p>
+                      <p className="text-sm text-[var(--dim)]">
+                        {row.userName} ({row.userEmail}) · diajukan{" "}
+                        {fmtDateTime(row.createdAt)}
+                      </p>
+                    </div>
+                    <LinkedStatusBadge status={row.status} />
+                  </div>
+                  <div className="mt-3">
+                    <ProofScreenshot
+                      src={row.proofImage}
+                      alt={`Screenshot profil ${meta.label} @${row.username}`}
+                    />
+                    <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+                      Ketuk screenshot untuk memperbesar.
+                    </p>
+                  </div>
+                  <div className="mt-3 rounded-2xl border border-[var(--border)] p-3.5">
+                    <p className="text-sm font-bold">Checklist verifikasi</p>
+                    <label
+                      htmlFor={`linked-public-check-${row.id}`}
+                      className="mt-2 flex cursor-pointer items-start gap-2.5 text-sm font-semibold"
+                    >
+                      <input
+                        id={`linked-public-check-${row.id}`}
+                        type="checkbox"
+                        aria-label={`Akun publik (bukan privat) — ${meta.label} @${row.username}`}
+                        checked={linkedPublicChecked[row.id] ?? false}
+                        onChange={(e) =>
+                          setLinkedPublicChecked((d) => ({
+                            ...d,
+                            [row.id]: e.target.checked,
+                          }))
+                        }
+                        className="mt-0.5 h-4 w-4 shrink-0 accent-[#f72585]"
+                      />
+                      <span>Akun publik (bukan privat)</span>
+                    </label>
+                    <p className="mt-1.5 text-xs text-[var(--dim)]">
+                      Periksa dari screenshot profil dan dari akunnya langsung
+                      {row.platform === "telegram"
+                        ? " — akun/kanal Telegram harus bisa dilihat publik"
+                        : ""}
+                      . Jika akun privat, tolak penautan dengan alasan "Akun
+                      privat — ubah ke publik lalu tautkan ulang".
+                    </p>
+                  </div>
+                  <label
+                    htmlFor={`linked-note-${row.id}`}
+                    className="mb-1.5 mt-3 block text-sm font-bold"
+                  >
+                    Catatan admin (opsional)
+                  </label>
+                  <input
+                    id={`linked-note-${row.id}`}
+                    className="input"
+                    value={linkedNotes[row.id] ?? ""}
+                    onChange={(e) =>
+                      setLinkedNotes((d) => ({ ...d, [row.id]: e.target.value }))
+                    }
+                    placeholder="Contoh: username di screenshot tidak terbaca"
+                    {...FIELDS.adminReviewLinkedAccount.note}
+                  />
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="button"
+                      className="btn-primary flex-1 !py-2.5 text-sm"
+                      onClick={() => {
+                        if (!linkedPublicChecked[row.id]) {
+                          return ctx.toast(
+                            "Centang checklist \"Akun publik (bukan privat)\" dulu — periksa dari screenshot profil dan dari akunnya langsung. Akun privat harus ditolak.",
+                            "error",
+                          );
+                        }
+                        return ctx.run(() =>
+                          api.adminReviewLinkedAccount({
+                            token: ctx.token,
+                            linkedAccountId: row.id,
+                            approve: true,
+                            note: (linkedNotes[row.id] ?? "").trim(),
+                            publicChecked: true,
+                          }),
+                        );
+                      }}
+                    >
+                      <Check size={15} /> Setujui
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost flex-1 !py-2.5 text-sm"
+                      onClick={() =>
+                        ctx.run(() =>
+                          api.adminReviewLinkedAccount({
+                            token: ctx.token,
+                            linkedAccountId: row.id,
+                            approve: false,
+                            note: (linkedNotes[row.id] ?? "").trim(),
+                            publicChecked: linkedPublicChecked[row.id] ?? false,
+                          }),
+                        )
+                      }
+                    >
+                      <CircleX size={15} /> Tolak
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    className="btn-primary !px-4 !py-2 text-sm"
+                    className="btn-ghost mt-2 w-full !py-2.5 text-sm"
                     onClick={() =>
-                      ctx.run(() => api.adminReviewSubmission({ token: ctx.token, completionId: s.id, approve: true }))
+                      ctx.run(() =>
+                        api.adminReviewLinkedAccount({
+                          token: ctx.token,
+                          linkedAccountId: row.id,
+                          approve: false,
+                          note: "Akun privat — ubah ke publik lalu tautkan ulang",
+                          publicChecked: false,
+                        }),
+                      )
                     }
                   >
-                    <Check size={15} /> Approved
+                    <CircleX size={15} /> Tolak karena akun privat
                   </button>
-                  <button
-                    type="button"
-                    className="btn-ghost !px-4 !py-2 text-sm"
-                    onClick={() =>
-                      ctx.run(() => api.adminReviewSubmission({ token: ctx.token, completionId: s.id, approve: false }))
-                    }
-                  >
-                    <CircleX size={15} /> Rejected
-                  </button>
-                </div>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">
+            Tidak ada penautan akun yang menunggu verifikasi.
+          </p>
+        )}
+      </section>
+
+      <section className="card mt-6 p-6">
+        <SectionTitle
+          title={`Bukti tugas Pending per pekerja (${admin.submissions.length})`}
+        />
+        <p className="mb-4 text-sm text-[var(--dim)]">
+          Bukti yang sedang ditinjau dipisahkan per pekerja. Buka satu pekerja
+          untuk melihat semua tugasnya saja, cocokkan buktinya dengan akun
+          tertautnya, lalu setujui atau tolak tiap bukti satu per satu.
+        </p>
+        {admin.submissions.length ? (
+          <>
+            <div className="mb-4 flex flex-wrap items-center gap-3">
+              <div className="relative min-w-[240px] flex-1">
+                <Search
+                  size={16}
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--dim)]"
+                />
+                <input
+                  aria-label="Cari pekerja atau username tertaut"
+                  className="input !rounded-full !pl-10"
+                  value={submissionSearch}
+                  onChange={(e) => setSubmissionSearch(e.target.value)}
+                  placeholder="Cari nama pekerja atau username tertaut…"
+                />
+              </div>
+              <p className="text-sm font-semibold text-[var(--dim)]">
+                {admin.submissions.length} bukti dari{" "}
+                {new Set(admin.submissions.map((item) => item.userId)).size}{" "}
+                pekerja sedang ditinjau
+              </p>
+            </div>
+            {submissionGroups.length ? (
+              <ul className="flex flex-col gap-3">
+                {submissionGroups.map((group, groupIndex) => {
+                  const expanded =
+                    expandedWorkerId === group.userId ||
+                    (expandedWorkerId === null && groupIndex === 0);
+                  const linkedSummary = [
+                    ...new Map(
+                      group.items
+                        .filter((item) => item.linkedUsername)
+                        .map((item) => [
+                          `${item.platform}:${item.linkedUsername}`,
+                          `${platformMeta(item.platform).label} @${item.linkedUsername}`,
+                        ]),
+                    ).values(),
+                  ];
+                  return (
+                    <li
+                      key={group.userId}
+                      className="overflow-hidden rounded-2xl border border-[var(--border)]"
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={expanded}
+                        onClick={() =>
+                          setExpandedWorkerId(expanded ? -1 : group.userId)
+                        }
+                        className="flex w-full flex-wrap items-center gap-3 p-4 text-left transition hover:bg-[var(--soft)]"
+                      >
+                        <span className="grad flex h-11 w-11 shrink-0 items-center justify-center rounded-full font-display text-base font-extrabold text-white">
+                          {group.userName.slice(0, 1).toUpperCase()}
+                        </span>
+                        <span className="min-w-[180px] flex-1">
+                          <span className="block font-display font-bold">
+                            {group.userName}
+                          </span>
+                          <span className="block text-sm text-[var(--dim)]">
+                            {group.userEmail}
+                            {linkedSummary.length
+                              ? ` · akun tertaut: ${linkedSummary.join(", ")}`
+                              : " · belum ada akun tertaut pada bukti ini"}
+                          </span>
+                        </span>
+                        <span className="rounded-full bg-violet-500/15 px-3 py-1 text-xs font-extrabold text-violet-600 dark:text-violet-400">
+                          {group.items.length} tugas ditinjau
+                        </span>
+                        <ChevronDown
+                          size={18}
+                          className={`shrink-0 text-[var(--dim)] transition-transform ${expanded ? "rotate-180" : ""}`}
+                        />
+                      </button>
+                      {expanded && (
+                        <ul className="flex flex-col gap-3 border-t border-[var(--border)] p-4">
+                          {group.items.map((item) => (
+                            <li
+                              key={item.id}
+                              className="rounded-2xl border border-[var(--border)] p-4"
+                            >
+                              <div className="flex flex-wrap items-start gap-4">
+                                <span
+                                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                                  style={{
+                                    background: platformMeta(item.platform).soft,
+                                    color: platformMeta(item.platform).color,
+                                  }}
+                                >
+                                  <PlatformIcon platform={item.platform} size={21} />
+                                </span>
+                                <div className="min-w-[200px] flex-1">
+                                  <p className="font-display font-bold">
+                                    {item.taskTitle}
+                                  </p>
+                                  <p className="text-sm text-[var(--dim)]">
+                                    {platformMeta(item.platform).label} · status:{" "}
+                                    <strong className="text-[var(--text)]">
+                                      Pending (sedang ditinjau)
+                                    </strong>
+                                    {item.submittedAt
+                                      ? ` · bukti dikirim ${fmtDateTime(item.submittedAt)}`
+                                      : ""}
+                                  </p>
+                                  <p className="mt-1 text-sm text-[var(--dim)]">
+                                    Akun tertaut:{" "}
+                                    {item.linkedUsername ? (
+                                      <strong className="text-[var(--text)]">
+                                        @{item.linkedUsername}
+                                      </strong>
+                                    ) : (
+                                      "belum ada (bukti lama sebelum penautan wajib)"
+                                    )}
+                                  </p>
+                                  <p className="mt-1 break-words text-sm text-[var(--dim)]">
+                                    Bukti:{" "}
+                                    {/^https?:\/\//i.test(item.proof) ? (
+                                      <a
+                                        href={item.proof}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="font-semibold text-[var(--accent)] hover:underline"
+                                      >
+                                        {item.proof}
+                                      </a>
+                                    ) : (
+                                      <strong className="text-[var(--text)]">
+                                        {item.proof}
+                                      </strong>
+                                    )}
+                                  </p>
+                                </div>
+                                <span className="font-display font-extrabold text-[var(--accent)]">
+                                  {fmtRp(item.reward)}
+                                </span>
+                              </div>
+                              <label
+                                htmlFor={`review-note-${item.id}`}
+                                className="mb-1.5 mt-3 block text-sm font-bold"
+                              >
+                                Alasan penolakan (bila ditolak)
+                              </label>
+                              <input
+                                id={`review-note-${item.id}`}
+                                className="input"
+                                value={reviewNotes[item.id] ?? ""}
+                                onChange={(e) =>
+                                  setReviewNotes((d) => ({
+                                    ...d,
+                                    [item.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Contoh: akun tertaut belum follow akun tujuan"
+                                {...FIELDS.adminReviewSubmission.note}
+                              />
+                              <div className="mt-3 flex gap-2">
+                                <button
+                                  type="button"
+                                  className="btn-primary flex-1 !py-2.5 text-sm"
+                                  onClick={() =>
+                                    ctx.run(() =>
+                                      api.adminReviewSubmission({
+                                        token: ctx.token,
+                                        completionId: item.id,
+                                        approve: true,
+                                        note: (reviewNotes[item.id] ?? "").trim(),
+                                      }),
+                                    )
+                                  }
+                                >
+                                  <Check size={15} /> Approved
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-ghost flex-1 !py-2.5 text-sm"
+                                  onClick={() =>
+                                    ctx.run(() =>
+                                      api.adminReviewSubmission({
+                                        token: ctx.token,
+                                        completionId: item.id,
+                                        approve: false,
+                                        note: (reviewNotes[item.id] ?? "").trim(),
+                                      }),
+                                    )
+                                  }
+                                >
+                                  <CircleX size={15} /> Rejected
+                                </button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="text-sm text-[var(--dim)]">
+                Tidak ada pekerja yang cocok dengan pencarian.
+              </p>
+            )}
+          </>
         ) : (
           <p className="text-sm text-[var(--dim)]">Tidak ada bukti yang menunggu tinjauan.</p>
         )}
@@ -4917,58 +6044,133 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
 
       <section className="card mt-6 p-6">
         <SectionTitle title={`Penarikan menunggu (${admin.pendingWithdrawals.length})`} />
+        <p className="mb-4 text-sm text-[var(--dim)]">
+          Kirim dana manual dulu, lalu sertakan bukti transfer (upload screenshot,
+          tautan bukti, atau nomor referensi transfer) sebelum menandai Completed.
+          Bukti itu tampil ke pengguna di halaman Withdraw / Riwayat Transaksi.
+        </p>
         {admin.pendingWithdrawals.length ? (
           <ul className="flex flex-col gap-3">
-            {admin.pendingWithdrawals.map((w) => (
-              <li key={w.id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-[var(--border)] p-4">
-                <div className="min-w-[220px] flex-1">
-                  <p className="flex flex-wrap items-center gap-2 font-display font-bold">
-                    {fmtRp(w.amount)} ke {w.method.toUpperCase()} <StatusBadge status={w.status} />
-                  </p>
-                  <p className="text-sm text-[var(--dim)]">
-                    {w.userName} ({w.userEmail}) · {w.accountNumber} a.n. {w.accountName}
-                  </p>
-                  <p className="text-xs text-[var(--dim)]">{fmtDateTime(w.createdAt)} · kirim dana manual dulu, lalu tandai Completed</p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {w.status === "pending" && (
+            {admin.pendingWithdrawals.map((w) => {
+              const proof = withdrawalProofs[w.id] ?? "";
+              const proofIsImage = proof.startsWith("data:image/");
+              return (
+                <li key={w.id} className="rounded-2xl border border-[var(--border)] p-4">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div className="min-w-[220px] flex-1">
+                      <p className="flex flex-wrap items-center gap-2 font-display font-bold">
+                        {fmtRp(w.amount)} ke {w.method.toUpperCase()} <StatusBadge status={w.status} />
+                      </p>
+                      <p className="text-sm text-[var(--dim)]">
+                        {w.userName} ({w.userEmail}) · {w.accountNumber} a.n. {w.accountName}
+                      </p>
+                      <p className="text-xs text-[var(--dim)]">{fmtDateTime(w.createdAt)} · kirim dana manual dulu, lalu tandai Completed beserta bukti transfer</p>
+                    </div>
+                  </div>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor={`wd-proof-ref-${w.id}`} className="mb-1.5 block text-sm font-bold">
+                        Bukti transfer — nomor referensi / tautan bukti
+                      </label>
+                      <input
+                        id={`wd-proof-ref-${w.id}`}
+                        aria-label={`Bukti transfer penarikan ${w.userName}`}
+                        className="input"
+                        value={proofIsImage ? "" : proof}
+                        onChange={(e) =>
+                          setWithdrawalProofs((d) => ({ ...d, [w.id]: e.target.value }))
+                        }
+                        placeholder="Contoh: REF123456 atau tautan bukti"
+                        {...FIELDS.adminReviewWithdrawal.transferProof}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor={`wd-proof-file-${w.id}`} className="mb-1.5 block text-sm font-bold">
+                        Atau upload screenshot bukti transfer
+                      </label>
+                      <input
+                        id={`wd-proof-file-${w.id}`}
+                        aria-label={`Upload screenshot bukti transfer penarikan ${w.userName}`}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="input !py-2 text-sm"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
+                            ctx.toast("Bukti transfer harus berupa gambar PNG, JPG, atau WebP.", "error");
+                            return;
+                          }
+                          void proofImageFileToDataUrl(file)
+                            .then((dataUrl) => {
+                              setWithdrawalProofs((d) => ({ ...d, [w.id]: dataUrl }));
+                              ctx.toast("Screenshot bukti transfer dipilih. Tekan Completed untuk menyimpannya.");
+                            })
+                            .catch(() =>
+                              ctx.toast("Screenshot bukti transfer gagal dibaca. Coba gambar lain yang lebih kecil.", "error"),
+                            );
+                        }}
+                      />
+                    </div>
+                  </div>
+                  {proofIsImage && (
+                    <div className="mt-3 max-w-sm">
+                      <TransferProofView proof={proof} />
+                    </div>
+                  )}
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {w.status === "pending" && (
+                      <button
+                        type="button"
+                        className="btn-ghost !px-4 !py-2 text-sm"
+                        onClick={() =>
+                          ctx.run(() =>
+                            api.adminReviewWithdrawal({ token: ctx.token, withdrawalId: w.id, decision: "processing", transferProof: "" }),
+                          )
+                        }
+                      >
+                        <Clock size={15} /> Processing
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-primary !px-4 !py-2 text-sm"
+                      aria-label={`Completed penarikan ${w.userName}`}
+                      onClick={() => {
+                        if (proof.trim().length < 3) {
+                          return ctx.toast(
+                            "Sertakan bukti transfer dulu (upload screenshot, tautan bukti, atau nomor referensi) sebelum menandai Completed.",
+                            "error",
+                          );
+                        }
+                        return ctx.run(() =>
+                          api.adminReviewWithdrawal({
+                            token: ctx.token,
+                            withdrawalId: w.id,
+                            decision: "completed",
+                            transferProof: proof.trim(),
+                          }),
+                        );
+                      }}
+                    >
+                      <Check size={15} /> Completed + Bukti Transfer
+                    </button>
                     <button
                       type="button"
                       className="btn-ghost !px-4 !py-2 text-sm"
                       onClick={() =>
                         ctx.run(() =>
-                          api.adminReviewWithdrawal({ token: ctx.token, withdrawalId: w.id, decision: "processing" }),
+                          api.adminReviewWithdrawal({ token: ctx.token, withdrawalId: w.id, decision: "rejected", transferProof: "" }),
                         )
                       }
                     >
-                      <Clock size={15} /> Processing
+                      <CircleX size={15} /> Rejected
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn-primary !px-4 !py-2 text-sm"
-                    onClick={() =>
-                      ctx.run(() =>
-                        api.adminReviewWithdrawal({ token: ctx.token, withdrawalId: w.id, decision: "completed" }),
-                      )
-                    }
-                  >
-                    <Check size={15} /> Completed
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost !px-4 !py-2 text-sm"
-                    onClick={() =>
-                      ctx.run(() =>
-                        api.adminReviewWithdrawal({ token: ctx.token, withdrawalId: w.id, decision: "rejected" }),
-                      )
-                    }
-                  >
-                    <CircleX size={15} /> Rejected
-                  </button>
-                </div>
-              </li>
-            ))}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <p className="text-sm text-[var(--dim)]">Tidak ada penarikan yang menunggu.</p>
@@ -5019,8 +6221,9 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
           }
         />
         <p className="mb-4 text-sm text-[var(--dim)]">
-          Pesanan diproses manual: verifikasi pembayaran dulu, baru ubah status ke Sedang
-          Diproses, lalu Selesai atau Gagal. Refund hanya untuk pembayaran yang sudah
+          Pesanan diproses manual: verifikasi pembayaran dulu, lalu tugaskan pesanan ke
+          pekerja agar dibuka sebagai tugas yang bisa diklaim; status mengikuti progres
+          pengerjaan sampai Selesai. Refund hanya untuk pembayaran yang sudah
           terverifikasi.
         </p>
         {filteredOrders.length ? (
@@ -5128,6 +6331,99 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                   <div className="mt-3">
                     <OrderHistoryList order={order} />
                   </div>
+
+                  {order.assignedTaskId !== null ? (
+                    <div className="mt-3 rounded-2xl border border-[var(--border)] p-4">
+                      <p className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold">
+                        <span>
+                          Ditugaskan ke pekerja · reward {fmtRp(order.assignedReward)}/pekerja
+                        </span>
+                        <span>
+                          {order.progressApproved.toLocaleString("id-ID")} /{" "}
+                          {order.quantity.toLocaleString("id-ID")} selesai
+                        </span>
+                      </p>
+                      <div className="mt-2">
+                        <ProgressBar
+                          pct={
+                            order.quantity > 0
+                              ? Math.round((order.progressApproved / order.quantity) * 100)
+                              : 0
+                          }
+                        />
+                      </div>
+                      <p className="mt-2 text-xs text-[var(--dim)]">
+                        {order.progressReserved} pekerja sudah mengklaim,{" "}
+                        {order.progressSubmitted} bukti menunggu tinjauan. Status pesanan
+                        berubah menjadi Selesai otomatis saat bukti yang disetujui mencapai
+                        target.
+                      </p>
+                    </div>
+                  ) : (
+                    (order.status === "payment_success" || order.status === "processing") && (
+                      <div className="mt-3 rounded-2xl border border-[var(--border)] p-4">
+                        <p className="font-display text-sm font-bold">
+                          Tugaskan pesanan ini ke pekerja
+                        </p>
+                        <p className="mt-1 text-sm text-[var(--dim)]">
+                          Pembayaran sudah terverifikasi. Buka pesanan sebagai tugas yang
+                          bisa diklaim pekerja dengan target dan jumlah sesuai pesanan (
+                          {order.quantity.toLocaleString("id-ID")} unit). Status pesanan
+                          mengikuti progres pengerjaan pekerja sampai Selesai.
+                        </p>
+                        <div className="mt-3 flex flex-wrap items-end gap-2">
+                          <div>
+                            <label
+                              htmlFor={`assign-reward-${order.id}`}
+                              className="mb-1.5 block text-sm font-bold"
+                            >
+                              Reward per pekerja (Rp)
+                            </label>
+                            <input
+                              id={`assign-reward-${order.id}`}
+                              aria-label={`Reward per pekerja pesanan ${order.orderCode}`}
+                              {...FIELDS.adminAssignOrderToWorkers.rewardPerWorker}
+                              type="text"
+                              inputMode="numeric"
+                              className="input !w-44 !py-2 text-sm"
+                              value={assignRewards[order.id] ?? "100"}
+                              onChange={(e) =>
+                                setAssignRewards((d) => ({
+                                  ...d,
+                                  [order.id]: e.target.value.replace(/[^0-9]/g, ""),
+                                }))
+                              }
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            className="btn-primary !px-4 !py-2 text-sm"
+                            aria-label={`Tugaskan pesanan ${order.orderCode} ke pekerja`}
+                            onClick={() => {
+                              const rewardPerWorker = Number(assignRewards[order.id] ?? "100") || 0;
+                              if (rewardPerWorker < 50) {
+                                return ctx.toast("Reward per pekerja minimal Rp50.", "error");
+                              }
+                              return ctx.run(() =>
+                                api.adminAssignOrderToWorkers({
+                                  token: ctx.token,
+                                  orderId: order.id,
+                                  rewardPerWorker,
+                                }),
+                              );
+                            }}
+                          >
+                            <Users size={15} /> Tugaskan ke Pekerja
+                          </button>
+                        </div>
+                        <p className="mt-2 text-xs text-[var(--dim)]">
+                          Perkiraan total reward pekerja:{" "}
+                          {fmtRp((Number(assignRewards[order.id] ?? "100") || 0) * order.quantity)}{" "}
+                          dari total pembayaran pesanan {fmtRp(order.totalPrice)}.
+                        </p>
+                      </div>
+                    )
+                  )}
 
                   {(order.status === "awaiting_verification" ||
                     order.status === "awaiting_payment" ||
@@ -5453,7 +6749,9 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
       <section className="card mt-6 p-6">
         <SectionTitle title="Layanan & harga (per 1.000)" />
         <p className="mb-4 text-sm text-[var(--dim)]">
-          Layanan yang bisa dipesan pembeli di halaman Kampanye. Total harga pesanan dihitung
+          Layanan yang bisa dipesan pembeli di halaman Kampanye. Jumlah maksimal per
+          pesanan dibatasi 10.000 karena pemenuhan dilakukan manual oleh admin/pekerja.
+          Total harga pesanan dihitung
           otomatis dari harga per 1.000 × jumlah ÷ 1.000 (dibulatkan ke atas). Perubahan harga
           hanya berlaku untuk pesanan baru. Layanan yang sudah pernah dipesan akan dinonaktifkan
           saat dihapus, agar riwayat pesanan tetap utuh.
@@ -5628,6 +6926,12 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                         if (minQ < 1 || maxQ < minQ) {
                           return ctx.toast(
                             "Jumlah maksimal harus lebih besar atau sama dengan jumlah minimal.",
+                            "error",
+                          );
+                        }
+                        if (maxQ > 10000) {
+                          return ctx.toast(
+                            "Jumlah maksimal paling tinggi 10.000 karena pemenuhan dilakukan manual oleh admin/pekerja.",
                             "error",
                           );
                         }
@@ -6093,6 +7397,15 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                       {u.role === "admin" ? "Admin" : "Pengguna"}
                     </span>
                     <StatusBadge status={u.status} />
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                        u.emailVerified
+                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                          : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                      }`}
+                    >
+                      {u.emailVerified ? "Email terverifikasi" : "Email belum terverifikasi"}
+                    </span>
                   </p>
                   <p className="text-xs text-[var(--dim)]">
                     {u.email} · saldo pekerja {fmtRp(u.balance)} · saldo pengiklan {fmtRp(u.advertiserBalance)} · total {fmtRp(u.totalEarned)} · {u.approvedTasks} tugas Approved · kode {u.referralCode}
@@ -6100,6 +7413,22 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                 </div>
                 {u.id !== ctx.user?.id && (
                   <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className={u.emailVerified ? "btn-ghost !px-3.5 !py-2 text-sm" : "btn-primary !px-3.5 !py-2 text-sm"}
+                      aria-label={`${u.emailVerified ? "Cabut verifikasi email" : "Verifikasi email"} ${u.name}`}
+                      onClick={() =>
+                        ctx.run(() =>
+                          api.adminManageUser({
+                            token: ctx.token,
+                            userId: u.id,
+                            emailVerified: !u.emailVerified,
+                          }),
+                        )
+                      }
+                    >
+                      <Mail size={15} /> {u.emailVerified ? "Cabut Verifikasi Email" : "Verifikasi Email"}
+                    </button>
                     <button
                       type="button"
                       className="btn-ghost !px-3.5 !py-2 text-sm"
@@ -6287,7 +7616,10 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
 function TaskModal({ ctx, task, onClose }: { ctx: Ctx; task: Task; onClose: () => void }) {
   const meta = platformMeta(task.platform);
   const completion = completionFor(ctx.state, task.id);
-  const [proof, setProof] = useState("");
+  const linked = activeLinkedAccount(ctx.state, task.platform);
+  const latestLink = latestLinkedAccount(ctx.state, task.platform);
+  const needsLink = task.platform !== "website" && !linked;
+  const [proof, setProof] = useState(linked ? `@${linked.username}` : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -6367,8 +7699,12 @@ function TaskModal({ ctx, task, onClose }: { ctx: Ctx; task: Task; onClose: () =
             task.targetUrl
               ? "Buka tautan tugas di bawah ini."
               : "Tautan tujuan akan diberikan admin — kerjakan sesuai instruksi di atas.",
-            "Selesaikan aksinya (follow / like / subscribe / join) dan pertahankan minimal 7 hari.",
-            `Kirim bukti: ${task.proofHint || "username akun kamu"}. Reward masuk setelah admin menyetujui (Approved).`,
+            linked
+              ? `Selesaikan aksinya dengan akun ${meta.label} tertaut kamu (@${linked.username}) dan pertahankan minimal 7 hari.`
+              : "Selesaikan aksinya (follow / like / subscribe / join) dan pertahankan minimal 7 hari.",
+            linked
+              ? `Kirim bukti yang mencantumkan username akun tertaut kamu (@${linked.username}). Reward masuk setelah admin menyetujui (Approved).`
+              : `Kirim bukti: ${task.proofHint || "username akun kamu"}. Reward masuk setelah admin menyetujui (Approved).`,
             "Kerjakan secara wajar dengan akun aslimu — tanpa bot, spam, atau akun palsu, sesuai kebijakan platform.",
           ].map((step, i) => (
             <li key={step} className="flex gap-3">
@@ -6398,12 +7734,46 @@ function TaskModal({ ctx, task, onClose }: { ctx: Ctx; task: Task; onClose: () =
         )}
 
         <div className="mt-6">
-          {!completion || completion.status === "rejected" ? (
+          {needsLink &&
+          (!completion ||
+            completion.status === "rejected" ||
+            completion.status === "in_progress") ? (
+            <div>
+              <p className="rounded-2xl bg-amber-500/10 px-4 py-3.5 text-sm font-semibold text-amber-600 dark:text-amber-400">
+                {latestLink?.status === "pending"
+                  ? `Akun ${meta.label} kamu (@${latestLink.username}) masih Menunggu Verifikasi admin. Tugas ini bisa dimulai setelah penautan akun Disetujui.`
+                  : latestLink?.status === "rejected"
+                    ? `Penautan akun ${meta.label} kamu ditolak admin. Tautkan ulang dengan screenshot profil yang benar, lalu tunggu persetujuan admin.`
+                    : `Kamu wajib menautkan akun ${meta.label} kamu dulu (username + screenshot profil) dan menunggu persetujuan admin sebelum memulai tugas ini.`}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  ctx.go("linked-accounts");
+                }}
+                className="btn-primary mt-3 w-full !py-3.5 text-base"
+              >
+                <Link2 size={17} /> Ke Akun Tertaut
+              </button>
+            </div>
+          ) : !completion || completion.status === "rejected" ? (
             <button type="button" onClick={start} disabled={busy} className="btn-primary w-full !py-3.5 text-base">
               {busy ? "Memulai…" : completion?.status === "rejected" ? "Kerjakan Ulang Tugas" : "Mulai Tugas"}
             </button>
           ) : completion.status === "in_progress" ? (
             <form onSubmit={submitProof}>
+              {linked && (
+                <p className="mb-3 rounded-xl bg-[var(--soft)] px-4 py-3 text-sm font-semibold">
+                  Akun {meta.label} tertaut:{" "}
+                  <strong>@{linked.username}</strong>{" "}
+                  <LinkedStatusBadge status="approved" />
+                  <span className="mt-1 block font-normal text-[var(--dim)]">
+                    Kerjakan tugas dengan akun ini dan cantumkan username-nya
+                    pada bukti.
+                  </span>
+                </p>
+              )}
               <label htmlFor="task-proof" className="mb-1.5 block text-sm font-bold">
                 Bukti pengerjaan
               </label>
@@ -6412,7 +7782,11 @@ function TaskModal({ ctx, task, onClose }: { ctx: Ctx; task: Task; onClose: () =
                 className="input"
                 value={proof}
                 onChange={(e) => setProof(e.target.value)}
-                placeholder={task.proofHint || "Username akun kamu"}
+                placeholder={
+                  linked
+                    ? `@${linked.username}`
+                    : task.proofHint || "Username akun kamu"
+                }
                 {...FIELDS.submitTask.proof}
               />
               <button type="submit" disabled={busy} className="btn-primary mt-3 w-full !py-3.5 text-base">
@@ -6468,6 +7842,7 @@ const NAV_ITEMS: Array<{ page: Page; label: string; icon: ReactNode }> = [
   { page: "dashboard", label: "Dashboard", icon: <LayoutDashboard size={19} /> },
   { page: "tasks", label: "Daftar Tugas", icon: <ListTodo size={19} /> },
   { page: "my-tasks", label: "Tugas Saya", icon: <ClipboardCheck size={19} /> },
+  { page: "linked-accounts", label: "Akun Tertaut", icon: <Link2 size={19} /> },
   { page: "wallet", label: "Wallet", icon: <Wallet size={19} /> },
   { page: "withdraw", label: "Withdraw", icon: <ArrowDownToLine size={19} /> },
   { page: "referral", label: "Referral", icon: <Users size={19} /> },
@@ -6531,6 +7906,10 @@ export function App() {
   const stateQuery = useQuery({
     queryKey: ["socialboost-state", token],
     queryFn: () => api.getState({ token }),
+    // Keep in-website notifications/badges fresh while signed in, so new
+    // task proofs, withdrawals, orders, top-ups, and tickets surface
+    // without a manual reload.
+    refetchInterval: token ? 20000 : false,
   });
   const state = stateQuery.data;
   const user = state?.user ?? null;
@@ -6746,6 +8125,9 @@ export function App() {
             >
               {item.icon}
               {item.label}
+              {item.page === "admin" && (
+                <CountBadge count={ctx.state.admin?.alerts.total ?? 0} />
+              )}
             </button>
           ))}
         </nav>
@@ -6886,6 +8268,8 @@ export function App() {
             <TasksPage ctx={ctx} />
           ) : page === "my-tasks" ? (
             <MyTasksPage ctx={ctx} />
+          ) : page === "linked-accounts" ? (
+            <LinkedAccountsPage ctx={ctx} />
           ) : page === "wallet" ? (
             <WalletPage ctx={ctx} />
           ) : page === "withdraw" ? (
@@ -6963,19 +8347,27 @@ function PublicShell({
   return (
     <div className="flex min-h-screen flex-col">
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/85 pt-safe backdrop-blur">
-        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-2 px-3 py-3 sm:gap-3 sm:px-6">
           <Logo onClick={() => ctx.go("landing")} />
           <nav className="hidden items-center gap-6 text-sm font-semibold text-[var(--dim)] md:flex" aria-label="Navigasi utama">
             <button type="button" onClick={() => ctx.go("tasks")} className="hover:text-[var(--accent)]">Tugas</button>
             <button type="button" onClick={() => ctx.go("faq")} className="hover:text-[var(--accent)]">FAQ</button>
             <button type="button" onClick={() => ctx.go("support")} className="hover:text-[var(--accent)]">Dukungan</button>
           </nav>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <ThemeToggle theme={theme} onToggle={onToggleTheme} />
-            <button type="button" onClick={() => ctx.go("login")} className="btn-ghost hidden !py-2 sm:inline-flex">
+            <button
+              type="button"
+              onClick={() => ctx.go("login")}
+              className="btn-ghost whitespace-nowrap !px-2.5 !py-2 text-sm sm:!px-5"
+            >
               Masuk
             </button>
-            <button type="button" onClick={() => ctx.go("register")} className="btn-primary whitespace-nowrap !px-3.5 !py-2 sm:!px-5">
+            <button
+              type="button"
+              onClick={() => ctx.go("register")}
+              className="btn-primary whitespace-nowrap !px-3 !py-2 text-sm sm:!px-5"
+            >
               Daftar Gratis
             </button>
           </div>

@@ -7,6 +7,12 @@ const DEFAULT_MIN_WITHDRAW = 10000;
 // support_telegram_url setting (admin can change/clear it in Panel Admin).
 const DEFAULT_SUPPORT_TELEGRAM_URL = "https://t.me/socialboostind";
 const REFERRAL_BONUS = 500;
+// Manual fulfillment by admin/workers cannot realistically serve huge
+// orders, so one order is capped at 10,000 units whatever a service row
+// saved earlier says.
+const MAX_ORDER_QUANTITY = 10000;
+const EMAIL_UNVERIFIED_MESSAGE =
+  "Email belum terverifikasi. Akun yang belum terverifikasi tidak bisa mengerjakan tugas dan tidak bisa menarik saldo. Minta admin memverifikasi email kamu lewat halaman Dukungan atau Telegram resmi SocialBoost.";
 
 type Db = SpaceDb<typeof schema>;
 
@@ -121,7 +127,9 @@ async function getSettingsRow(db: Db) {
 
 async function getMinWithdraw(db: Db): Promise<number> {
   const row = await getSettingsRow(db);
-  return row?.minWithdraw ?? DEFAULT_MIN_WITHDRAW;
+  // Rp10.000 is the floor: even a settings row saved with a lower value
+  // (older admin form) can never make withdrawals below Rp10.000 valid.
+  return Math.max(row?.minWithdraw ?? DEFAULT_MIN_WITHDRAW, DEFAULT_MIN_WITHDRAW);
 }
 
 // Normalizes an admin-supplied public base URL. Only https is accepted for a
@@ -217,6 +225,164 @@ async function notify(db: Db, userId: number, title: string, body: string) {
     isRead: 0,
     createdAt: Date.now(),
   });
+}
+
+// In-website admin notifications: every new item that needs admin review
+// (task proof, withdrawal, top-up, order payment, support ticket, linked
+// account, unverified new user) notifies every admin, so it shows up in
+// the bell, on the admin Dashboard, and as Panel Admin badges.
+async function notifyAdmins(
+  db: Db,
+  excludeUserId: number | null,
+  title: string,
+  body: string,
+) {
+  const admins = await db
+    .select()
+    .from(schema.users)
+    .where(eq(schema.users.role, "admin"));
+  for (const admin of admins) {
+    if (excludeUserId !== null && admin.id === excludeUserId) continue;
+    await notify(db, admin.id, title, body);
+  }
+}
+
+// Email verification gate (manual, no email service): unverified accounts
+// cannot claim/start tasks and cannot withdraw. Admins are always treated
+// as verified.
+function emailVerified(user: typeof schema.users.$inferSelect): boolean {
+  return user.role === "admin" || user.emailVerified === 1;
+}
+
+// -------------------------------------------------------- linked accounts
+// Workers must link their own account per platform (Instagram, TikTok,
+// YouTube, Telegram) and have it approved by admin before they can start
+// tasks on that platform. Linking requires the username/handle plus a
+// profile screenshot as ownership proof. Replacing an account is a new
+// submission that needs fresh verification; the previously approved
+// account stays usable until the replacement is approved.
+const LINKED_PLATFORMS = ["instagram", "tiktok", "youtube", "telegram"] as const;
+type LinkedPlatform = (typeof LINKED_PLATFORMS)[number];
+
+const LINKED_PLATFORM_LABELS: Record<LinkedPlatform, string> = {
+  instagram: "Instagram",
+  tiktok: "TikTok",
+  youtube: "YouTube",
+  telegram: "Telegram",
+};
+
+const LINKED_USERNAME_PATTERNS: Record<LinkedPlatform, RegExp> = {
+  instagram: /^[A-Za-z0-9._]{1,30}$/,
+  tiktok: /^[A-Za-z0-9._]{2,24}$/,
+  youtube: /^[A-Za-z0-9._-]{3,30}$/,
+  telegram: /^[A-Za-z0-9_]{5,32}$/,
+};
+
+// Accepts a bare username, @username, or a profile URL on the platform's
+// own host, and returns the bare username (no @). Anything else is null.
+function normalizeLinkedUsername(
+  platform: LinkedPlatform,
+  raw: string,
+): string | null {
+  let value = raw.trim();
+  if (!value) return null;
+  if (/^(https?:\/\/)?(www\.)?(instagram\.com|tiktok\.com|youtube\.com|t\.me|telegram\.me)\//i.test(value)) {
+    try {
+      const parsed = new URL(
+        /^https?:\/\//i.test(value) ? value : `https://${value}`,
+      );
+      const segment = parsed.pathname.split("/").filter(Boolean)[0] ?? "";
+      value = decodeURIComponent(segment);
+    } catch {
+      return null;
+    }
+  }
+  value = value.replace(/^@+/, "").trim();
+  if (!LINKED_USERNAME_PATTERNS[platform].test(value)) return null;
+  return value;
+}
+
+// Profile screenshots travel as data URLs (downscaled in the browser),
+// same shape and cap as the admin QRIS replacement image.
+const PROOF_IMAGE_DATA_URL = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+const PROOF_IMAGE_MAX_CHARS = 1_600_000;
+
+type LinkedAccountRow = typeof schema.linkedAccounts.$inferSelect;
+
+async function linkedAccountsForUser(db: Db, userId: number) {
+  return db
+    .select()
+    .from(schema.linkedAccounts)
+    .where(eq(schema.linkedAccounts.userId, userId))
+    .orderBy(desc(schema.linkedAccounts.id));
+}
+
+// The active linked account for a platform is the newest approved row; a
+// newer pending replacement does not deactivate it until approved.
+function activeLinkedAccount(
+  rows: LinkedAccountRow[],
+  platform: string,
+): LinkedAccountRow | null {
+  return (
+    rows.find((r) => r.platform === platform && r.status === "approved") ??
+    null
+  );
+}
+
+// Gate for starting/submitting a task: returns the approved linked
+// account, or an Indonesian error explaining what the worker must do.
+// Legacy "website" campaign tasks are not one of the four platforms and
+// keep working without a linked account.
+async function requireLinkedAccount(
+  db: Db,
+  userId: number,
+  platform: string,
+): Promise<{ account: LinkedAccountRow | null } | { error: string }> {
+  if (!LINKED_PLATFORMS.includes(platform as LinkedPlatform)) {
+    return { account: null };
+  }
+  const label = LINKED_PLATFORM_LABELS[platform as LinkedPlatform];
+  const rows = await linkedAccountsForUser(db, userId);
+  const active = activeLinkedAccount(rows, platform);
+  if (active) return { account: active };
+  const latest = rows.find((r) => r.platform === platform);
+  if (latest?.status === "pending") {
+    return {
+      error: `Akun ${label} kamu (@${latest.username}) masih Menunggu Verifikasi admin. Tugas ${label} bisa dimulai setelah penautan akun disetujui.`,
+    };
+  }
+  if (latest?.status === "rejected") {
+    return {
+      error: `Penautan akun ${label} kamu ditolak admin. Tautkan ulang akun ${label} kamu dengan screenshot profil yang benar di halaman Akun Tertaut.`,
+    };
+  }
+  return {
+    error: `Kamu wajib menautkan akun ${label} kamu dulu di halaman Akun Tertaut dan menunggu persetujuan admin sebelum memulai tugas ${label}.`,
+  };
+}
+
+const linkedAccountOut = z.object({
+  id: z.number(),
+  platform: z.string(),
+  username: z.string(),
+  proofImage: z.string(),
+  status: z.string(),
+  adminNote: z.string(),
+  createdAt: z.number(),
+  reviewedAt: z.number().nullable(),
+});
+
+function toLinkedAccountOut(row: LinkedAccountRow) {
+  return {
+    id: row.id,
+    platform: row.platform,
+    username: row.username,
+    proofImage: row.proofImage,
+    status: row.status,
+    adminNote: row.adminNote,
+    createdAt: row.createdAt,
+    reviewedAt: row.reviewedAt,
+  };
 }
 
 // ------------------------------------------------------------- advertiser
@@ -382,7 +548,7 @@ async function ensureServices(db: Db) {
           description: `${svc.label} untuk tautan target kamu. Pesanan diproses manual oleh admin setelah pembayaran terverifikasi.`,
           pricePer1000: prices[key],
           minQuantity: 10,
-          maxQuantity: 100000,
+          maxQuantity: MAX_ORDER_QUANTITY,
           targetHint: svc.targetHint,
           active: 1,
           sortOrder,
@@ -438,7 +604,7 @@ function toServiceOut(svc: typeof schema.services.$inferSelect) {
     description: svc.description,
     pricePer1000: svc.pricePer1000,
     minQuantity: svc.minQuantity,
-    maxQuantity: svc.maxQuantity,
+    maxQuantity: Math.min(svc.maxQuantity, MAX_ORDER_QUANTITY),
     targetHint: svc.targetHint,
     active: svc.active,
   };
@@ -609,6 +775,13 @@ const orderOut = z.object({
   createdAt: z.number(),
   updatedAt: z.number(),
   completedAt: z.number().nullable(),
+  // Worker assignment progress (admin assigned this paid order as a task):
+  // assignedTaskId null = not assigned yet.
+  assignedTaskId: z.number().nullable(),
+  assignedReward: z.number(),
+  progressApproved: z.number(),
+  progressSubmitted: z.number(),
+  progressReserved: z.number(),
   history: z.array(
     z.object({
       fromStatus: z.string().nullable(),
@@ -622,7 +795,27 @@ const orderOut = z.object({
 type OrderRow = typeof schema.orders.$inferSelect;
 type OrderHistoryRow = typeof schema.orderStatusHistory.$inferSelect;
 
-function toOrderOut(order: OrderRow, history: OrderHistoryRow[]) {
+interface OrderProgress {
+  assignedTaskId: number | null;
+  assignedReward: number;
+  progressApproved: number;
+  progressSubmitted: number;
+  progressReserved: number;
+}
+
+const EMPTY_ORDER_PROGRESS: OrderProgress = {
+  assignedTaskId: null,
+  assignedReward: 0,
+  progressApproved: 0,
+  progressSubmitted: 0,
+  progressReserved: 0,
+};
+
+function toOrderOut(
+  order: OrderRow,
+  history: OrderHistoryRow[],
+  progress: OrderProgress = EMPTY_ORDER_PROGRESS,
+) {
   return {
     id: order.id,
     orderCode: order.orderCode,
@@ -650,6 +843,11 @@ function toOrderOut(order: OrderRow, history: OrderHistoryRow[]) {
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
     completedAt: order.completedAt,
+    assignedTaskId: progress.assignedTaskId,
+    assignedReward: progress.assignedReward,
+    progressApproved: progress.progressApproved,
+    progressSubmitted: progress.progressSubmitted,
+    progressReserved: progress.progressReserved,
     history: history
       .filter((h) => h.orderId === order.id)
       .map((h) => ({
@@ -791,6 +989,7 @@ const userOut = z.object({
   email: z.string(),
   role: z.string(),
   status: z.string(),
+  emailVerified: z.boolean(),
   referralCode: z.string(),
   balance: z.number(),
   advertiserBalance: z.number(),
@@ -806,6 +1005,7 @@ function toUserOut(u: typeof schema.users.$inferSelect) {
     email: u.email,
     role: u.role,
     status: u.status,
+    emailVerified: emailVerified(u),
     referralCode: u.referralCode,
     balance: u.balance,
     advertiserBalance: u.advertiserBalance,
@@ -827,6 +1027,7 @@ const taskOut = z.object({
   active: z.number(),
   popular: z.number(),
   campaignId: z.number().nullable(),
+  orderId: z.number().nullable(),
   quotaLeft: z.number().nullable(),
   createdAt: z.number(),
 });
@@ -844,6 +1045,7 @@ function toTaskOut(t: typeof schema.tasks.$inferSelect, quotaLeft: number | null
     active: t.active,
     popular: t.popular,
     campaignId: t.campaignId,
+    orderId: t.orderId,
     quotaLeft,
     createdAt: t.createdAt,
   };
@@ -1112,6 +1314,9 @@ export const Actions = {
       services: z.array(serviceOut),
       tasks: z.array(taskOut),
       user: userOut.nullable(),
+      // The signed-in worker's linked-account submissions (newest first),
+      // including the profile screenshot they uploaded.
+      linkedAccounts: z.array(linkedAccountOut),
       completions: z.array(
         z.object({
           id: z.number(),
@@ -1120,6 +1325,8 @@ export const Actions = {
           platform: z.string(),
           status: z.string(),
           proof: z.string(),
+          linkedUsername: z.string(),
+          reviewNote: z.string(),
           reward: z.number(),
           createdAt: z.number(),
           submittedAt: z.number().nullable(),
@@ -1144,7 +1351,11 @@ export const Actions = {
           accountName: z.string(),
           accountNumber: z.string(),
           status: z.string(),
+          // Admin transfer proof (screenshot data URL, link, or reference)
+          // once Completed; "" before that / on older withdrawals.
+          transferProof: z.string(),
           createdAt: z.number(),
+          reviewedAt: z.number().nullable(),
         }),
       ),
       notifications: z.array(
@@ -1184,6 +1395,7 @@ export const Actions = {
               email: z.string(),
               role: z.string(),
               status: z.string(),
+              emailVerified: z.boolean(),
               balance: z.number(),
               advertiserBalance: z.number(),
               totalEarned: z.number(),
@@ -1209,13 +1421,25 @@ export const Actions = {
           submissions: z.array(
             z.object({
               id: z.number(),
+              userId: z.number(),
               userName: z.string(),
               userEmail: z.string(),
               taskTitle: z.string(),
               platform: z.string(),
               proof: z.string(),
+              // Approved linked account the worker had to use for this
+              // task ("" only for proofs submitted before linking existed).
+              linkedUsername: z.string(),
               reward: z.number(),
               submittedAt: z.number().nullable(),
+            }),
+          ),
+          // Linked-account submissions waiting for admin verification,
+          // with the profile screenshot proof.
+          linkedAccountRequests: z.array(
+            linkedAccountOut.extend({
+              userName: z.string(),
+              userEmail: z.string(),
             }),
           ),
           pendingWithdrawals: z.array(
@@ -1228,9 +1452,23 @@ export const Actions = {
               accountName: z.string(),
               accountNumber: z.string(),
               status: z.string(),
+              transferProof: z.string(),
               createdAt: z.number(),
             }),
           ),
+          // Counts of everything waiting for admin review, shown as
+          // badges on the admin Dashboard and Panel Admin.
+          alerts: z.object({
+            total: z.number(),
+            taskProofs: z.number(),
+            withdrawals: z.number(),
+            topups: z.number(),
+            orderPayments: z.number(),
+            ordersReadyToAssign: z.number(),
+            tickets: z.number(),
+            linkedAccounts: z.number(),
+            unverifiedUsers: z.number(),
+          }),
           tickets: z.array(ticketOut),
           campaigns: z.array(
             campaignOut.extend({ userName: z.string(), userEmail: z.string() }),
@@ -1285,23 +1523,58 @@ export const Actions = {
         .from(schema.campaigns)
         .orderBy(desc(schema.campaigns.id));
       const campaignById = new Map(allCampaigns.map((c) => [c.id, c]));
+      const orderById = new Map(allOrders.map((o) => [o.id, o]));
       const allCompletionsForQuota = await db.select().from(schema.completions);
       const quotaLeftFor = (t: typeof schema.tasks.$inferSelect): number | null => {
-        if (!t.campaignId) return null;
-        const campaign = campaignById.get(t.campaignId);
-        if (!campaign) return 0;
+        const quantity = t.campaignId
+          ? campaignById.get(t.campaignId)?.quantity
+          : t.orderId
+            ? orderById.get(t.orderId)?.quantity
+            : undefined;
+        if (quantity === undefined) return null;
         const reserved = allCompletionsForQuota.filter(
           (c) => c.taskId === t.id && c.status !== "rejected",
         ).length;
-        return Math.max(0, campaign.quantity - reserved);
+        return Math.max(0, quantity - reserved);
       };
+      // Worker-assignment progress per advertiser order.
+      const orderProgressFor = (orderId: number): OrderProgress => {
+        const task = allTasks.find((t) => t.orderId === orderId);
+        if (!task) return EMPTY_ORDER_PROGRESS;
+        const rows = allCompletionsForQuota.filter((c) => c.taskId === task.id);
+        return {
+          assignedTaskId: task.id,
+          assignedReward: task.reward,
+          progressApproved: rows.filter((c) => c.status === "approved").length,
+          progressSubmitted: rows.filter((c) => c.status === "submitted").length,
+          progressReserved: rows.filter((c) => c.status !== "rejected").length,
+        };
+      };
+      const user = await authUser(db, args.token);
+      // A task only counts as active/available when it is active AND has a
+      // target URL filled in; link-less starter tasks are not shown or
+      // counted until admin fills the destination. Tasks the signed-in
+      // user already started stay visible so they can still submit proof.
+      const myTaskIds = new Set(
+        user
+          ? allCompletionsForQuota
+              .filter((c) => c.userId === user.id && c.status !== "rejected")
+              .map((c) => c.taskId)
+          : [],
+      );
       const tasks = allTasks
-        .filter((t) => t.active === 1)
+        .filter(
+          (t) =>
+            t.active === 1 && (t.targetUrl.trim() !== "" || myTaskIds.has(t.id)),
+        )
         .map((t) => toTaskOut(t, quotaLeftFor(t)));
       const services = allServices.filter((svc) => svc.active === 1).map(toServiceOut);
       const settingsRow = await getSettingsRow(db);
       const settings = {
-        minWithdraw: settingsRow?.minWithdraw ?? DEFAULT_MIN_WITHDRAW,
+        minWithdraw: Math.max(
+          settingsRow?.minWithdraw ?? DEFAULT_MIN_WITHDRAW,
+          DEFAULT_MIN_WITHDRAW,
+        ),
         referralBonus: REFERRAL_BONUS,
         publicBaseUrl: settingsRow?.publicBaseUrl ?? "",
         supportEmail: settingsRow?.supportEmail ?? "",
@@ -1312,7 +1585,6 @@ export const Actions = {
           : DEFAULT_SUPPORT_TELEGRAM_URL,
         topupInstructions: settingsRow?.topupInstructions ?? "",
       };
-      const user = await authUser(db, args.token);
       const allPaymentMethods = await loadPaymentMethods(db);
       const paymentMethods =
         user?.role === "admin"
@@ -1327,6 +1599,7 @@ export const Actions = {
           services,
           tasks,
           user: null,
+          linkedAccounts: [],
           completions: [],
           transactions: [],
           withdrawals: [],
@@ -1340,6 +1613,7 @@ export const Actions = {
           admin: null,
         };
       }
+      const myLinkedAccounts = await linkedAccountsForUser(db, user.id);
       const completions = await db
         .select()
         .from(schema.completions)
@@ -1433,10 +1707,17 @@ export const Actions = {
           .from(schema.advertiserTopups)
           .where(eq(schema.advertiserTopups.status, "pending"))
           .orderBy(desc(schema.advertiserTopups.id));
+        const pendingLinkedRows = await db
+          .select()
+          .from(schema.linkedAccounts)
+          .where(eq(schema.linkedAccounts.status, "pending"))
+          .orderBy(desc(schema.linkedAccounts.id));
         admin = {
           totalUsers: allUsers.length,
           totalTasks: allTasks.length,
-          activeTasks: allTasks.filter((t) => t.active === 1).length,
+          activeTasks: allTasks.filter(
+            (t) => t.active === 1 && t.targetUrl.trim() !== "",
+          ).length,
           pendingRewardTotal: allCompletions
             .filter((c) => c.status === "submitted")
             .reduce((sum, c) => sum + c.reward, 0),
@@ -1452,6 +1733,7 @@ export const Actions = {
               email: u.email,
               role: u.role,
               status: u.status,
+              emailVerified: emailVerified(u),
               balance: u.balance,
               advertiserBalance: u.advertiserBalance,
               totalEarned: u.totalEarned,
@@ -1475,13 +1757,20 @@ export const Actions = {
           allTasks: allTasks.map((t) => toTaskOut(t, quotaLeftFor(t))),
           submissions: submitted.map((c) => ({
             id: c.id,
+            userId: c.userId,
             userName: userById.get(c.userId)?.name ?? "-",
             userEmail: userById.get(c.userId)?.email ?? "-",
             taskTitle: taskById.get(c.taskId)?.title ?? "-",
             platform: taskById.get(c.taskId)?.platform ?? "-",
             proof: c.proof,
+            linkedUsername: c.linkedUsername,
             reward: c.reward,
             submittedAt: c.submittedAt,
+          })),
+          linkedAccountRequests: pendingLinkedRows.map((row) => ({
+            ...toLinkedAccountOut(row),
+            userName: userById.get(row.userId)?.name ?? "-",
+            userEmail: userById.get(row.userId)?.email ?? "-",
           })),
           pendingWithdrawals: pendingW.map((w) => ({
             id: w.id,
@@ -1492,8 +1781,33 @@ export const Actions = {
             accountName: w.accountName,
             accountNumber: w.accountNumber,
             status: w.status,
+            transferProof: w.transferProof,
             createdAt: w.createdAt,
           })),
+          alerts: (() => {
+            const counts = {
+              taskProofs: submitted.length,
+              withdrawals: pendingW.length,
+              topups: pendingTopupRows.length,
+              orderPayments: allOrders.filter(
+                (o) => o.status === "awaiting_verification",
+              ).length,
+              ordersReadyToAssign: allOrders.filter(
+                (o) =>
+                  (o.status === "payment_success" || o.status === "processing") &&
+                  !allTasks.some((t) => t.orderId === o.id),
+              ).length,
+              tickets: allTicketRows.filter((t) => t.status === "open").length,
+              linkedAccounts: pendingLinkedRows.length,
+              unverifiedUsers: allUsers.filter(
+                (u) => u.role !== "admin" && u.emailVerified !== 1,
+              ).length,
+            };
+            return {
+              ...counts,
+              total: Object.values(counts).reduce((sum, n) => sum + n, 0),
+            };
+          })(),
           tickets: allTicketRows.map((t) => toTicketOut(t, allTicketReplies)),
           campaigns: allCampaigns.map((c) => ({
             ...toCampaignOut(c),
@@ -1501,7 +1815,7 @@ export const Actions = {
             userEmail: userById.get(c.userId)?.email ?? "-",
           })),
           orders: allOrders.map((o) => ({
-            ...toOrderOut(o, allOrderHistory),
+            ...toOrderOut(o, allOrderHistory, orderProgressFor(o.id)),
             userName: userById.get(o.userId)?.name ?? "-",
             userEmail: userById.get(o.userId)?.email ?? "-",
           })),
@@ -1544,6 +1858,7 @@ export const Actions = {
         services,
         tasks,
         user: toUserOut(user),
+        linkedAccounts: myLinkedAccounts.slice(0, 40).map(toLinkedAccountOut),
         completions: completions.map((c) => ({
           id: c.id,
           taskId: c.taskId,
@@ -1551,6 +1866,8 @@ export const Actions = {
           platform: taskByIdAll.get(c.taskId)?.platform ?? "instagram",
           status: c.status,
           proof: c.proof,
+          linkedUsername: c.linkedUsername,
+          reviewNote: c.reviewNote,
           reward: c.reward,
           createdAt: c.createdAt,
           submittedAt: c.submittedAt,
@@ -1571,7 +1888,9 @@ export const Actions = {
           accountName: w.accountName,
           accountNumber: w.accountNumber,
           status: w.status,
+          transferProof: w.transferProof,
           createdAt: w.createdAt,
+          reviewedAt: w.reviewedAt,
         })),
         notifications: notifications.map((n) => ({
           id: n.id,
@@ -1590,7 +1909,7 @@ export const Actions = {
         campaigns: myCampaigns.map(toCampaignOut),
         orders: allOrders
           .filter((o) => o.userId === user.id)
-          .map((o) => toOrderOut(o, allOrderHistory)),
+          .map((o) => toOrderOut(o, allOrderHistory, orderProgressFor(o.id))),
         topups: myTopups.map(toTopupOut),
         advertiserTransactions: myAdvertiserTx.map((t) => ({
           id: t.id,
@@ -1657,6 +1976,9 @@ export const Actions = {
             passwordHash,
             salt,
             role,
+            // First account (admin) is verified; everyone else waits for
+            // manual admin email verification (no email service).
+            emailVerified: role === "admin" ? 1 : 0,
             referralCode: code,
             referredBy,
             balance: 0,
@@ -1679,13 +2001,29 @@ export const Actions = {
         db,
         user.id,
         "Selamat datang di SocialBoost",
-        "Akun kamu aktif. Pilih tugas pertamamu dan kumpulkan reward.",
+        role === "admin"
+          ? "Akun admin kamu aktif."
+          : "Email belum terverifikasi. Kamu belum bisa mengerjakan tugas atau menarik saldo sampai admin memverifikasi email kamu. Minta verifikasi lewat halaman Dukungan atau Telegram resmi SocialBoost.",
       );
+      if (role !== "admin") {
+        await notifyAdmins(
+          db,
+          user.id,
+          "Pengguna baru menunggu verifikasi email",
+          `${args.name} (${email}) baru mendaftar. Verifikasi emailnya di Panel Admin → Kelola pengguna agar bisa mengerjakan tugas dan menarik saldo.`,
+        );
+      }
       if (referredBy) {
         await notify(db, referredBy, "Referral baru", `${args.name} bergabung memakai kode referral kamu.`);
       }
       ctx.invalidateQueries();
-      return ok("Akun berhasil dibuat. Selamat datang di SocialBoost!", token, toUserOut(user));
+      return ok(
+        role === "admin"
+          ? "Akun berhasil dibuat. Selamat datang di SocialBoost!"
+          : "Akun berhasil dibuat. Email belum terverifikasi — minta admin memverifikasi email kamu lewat Dukungan/Telegram sebelum mengerjakan tugas atau menarik saldo.",
+        token,
+        toUserOut(user),
+      );
     },
   }),
 
@@ -1756,6 +2094,179 @@ export const Actions = {
     },
   }),
 
+  submitLinkedAccount: defineAction({
+    description:
+      "Worker: links their Instagram/TikTok/YouTube/Telegram account with a profile screenshot proof and a confirmation that the account is public (not private); admin must approve it before tasks on that platform can be started.",
+    request: z.object({
+      token: z.string().max(200),
+      platform: z.enum(LINKED_PLATFORMS),
+      username: z
+        .string()
+        .trim()
+        .min(1, "Username akun wajib diisi")
+        .max(200),
+      proofImage: z
+        .string()
+        .min(100, "Screenshot profil wajib diunggah")
+        .max(PROOF_IMAGE_MAX_CHARS, "Screenshot profil terlalu besar. Gunakan gambar yang lebih kecil."),
+      // The linked account MUST be public (not private): the worker has to
+      // tick "Akun saya publik, bukan privat" before submitting, and the
+      // server refuses the submission without that confirmation. Private
+      // accounts are rejected by admin during verification.
+      publicConfirmed: z.literal(true),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await authUser(db, args.token);
+      if (!user) return fail("Sesi berakhir. Silakan masuk lagi.");
+      if (user.status === "suspended") return fail("Akun kamu dinonaktifkan admin.");
+      const label = LINKED_PLATFORM_LABELS[args.platform];
+      const username = normalizeLinkedUsername(args.platform, args.username);
+      if (!username) {
+        return fail(
+          args.platform === "youtube"
+            ? "Handle YouTube tidak valid. Isi handle channel kamu, contoh @namachannel."
+            : `Username ${label} tidak valid. Isi username akun kamu, contoh @username.`,
+        );
+      }
+      if (!PROOF_IMAGE_DATA_URL.test(args.proofImage.trim())) {
+        return fail(
+          "Bukti harus berupa file gambar screenshot profil (PNG, JPG, atau WebP).",
+        );
+      }
+      const mine = await linkedAccountsForUser(db, user.id);
+      const pending = mine.find(
+        (r) => r.platform === args.platform && r.status === "pending",
+      );
+      if (pending) {
+        return fail(
+          `Penautan akun ${label} kamu (@${pending.username}) masih Menunggu Verifikasi admin. Tunggu hasilnya sebelum mengajukan lagi.`,
+        );
+      }
+      const active = activeLinkedAccount(mine, args.platform);
+      if (active && active.username.toLowerCase() === username.toLowerCase()) {
+        return fail(
+          `Akun ${label} @${active.username} sudah tertaut dan Disetujui.`,
+        );
+      }
+      // One social account can only be linked by one SocialBoost worker,
+      // so the same account cannot earn rewards for several people.
+      const others = await db
+        .select()
+        .from(schema.linkedAccounts)
+        .where(eq(schema.linkedAccounts.platform, args.platform));
+      const taken = others.find(
+        (r) =>
+          r.userId !== user.id &&
+          r.status !== "rejected" &&
+          r.username.toLowerCase() === username.toLowerCase(),
+      );
+      if (taken) {
+        return fail(
+          `Akun ${label} @${username} sudah ditautkan oleh pengguna lain. Gunakan akun milikmu sendiri.`,
+        );
+      }
+      await db.insert(schema.linkedAccounts).values({
+        userId: user.id,
+        platform: args.platform,
+        username,
+        proofImage: args.proofImage.trim(),
+        status: "pending",
+        adminNote: "",
+        createdAt: Date.now(),
+        reviewedAt: null,
+        reviewedBy: null,
+      });
+      const admins = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.role, "admin"));
+      for (const admin of admins) {
+        if (admin.id === user.id) continue;
+        await notify(
+          db,
+          admin.id,
+          "Penautan akun menunggu verifikasi",
+          `${user.name} menautkan akun ${label} @${username}. Periksa screenshot profilnya dan pastikan akunnya publik (bukan privat) di Panel Admin.`,
+        );
+      }
+      ctx.invalidateQueries();
+      return ok(
+        `Akun ${label} @${username} terkirim dan berstatus Menunggu Verifikasi. Tugas ${label} bisa dimulai setelah admin menyetujuinya.`,
+      );
+    },
+  }),
+
+  adminReviewLinkedAccount: defineAction({
+    description:
+      "Admin: approves or rejects a worker's linked-account submission after checking the profile screenshot proof and confirming via the checklist that the account is public (not private); private accounts are rejected.",
+    request: z.object({
+      token: z.string().max(200),
+      linkedAccountId: z.number().int().positive(),
+      approve: z.boolean(),
+      note: z.string().trim().max(300).default(""),
+      // Admin checklist "Akun publik (bukan privat)": approval is refused
+      // until admin has checked the account is public, from the profile
+      // screenshot and from the account itself.
+      publicChecked: z.boolean().default(false),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await authUser(db, args.token);
+      if (!admin || admin.role !== "admin") {
+        return fail("Hanya admin yang bisa memverifikasi penautan akun.");
+      }
+      if (args.approve && !args.publicChecked) {
+        return fail(
+          "Centang checklist \"Akun publik (bukan privat)\" dulu — periksa dari screenshot profil dan dari akunnya langsung. Akun privat harus ditolak.",
+        );
+      }
+      const rows = await db
+        .select()
+        .from(schema.linkedAccounts)
+        .where(eq(schema.linkedAccounts.id, args.linkedAccountId))
+        .limit(1);
+      const row = rows[0];
+      if (!row || row.status !== "pending") {
+        return fail("Pengajuan penautan akun tidak ditemukan atau sudah ditinjau.");
+      }
+      // Conditional transition: only the first review wins.
+      const transitioned = await db
+        .update(schema.linkedAccounts)
+        .set({
+          status: args.approve ? "approved" : "rejected",
+          adminNote: args.note,
+          reviewedAt: Date.now(),
+          reviewedBy: admin.id,
+        })
+        .where(
+          and(
+            eq(schema.linkedAccounts.id, row.id),
+            eq(schema.linkedAccounts.status, "pending"),
+          ),
+        )
+        .returning();
+      if (!transitioned[0]) return fail("Pengajuan ini sudah ditinjau sebelumnya.");
+      const label = LINKED_PLATFORM_LABELS[row.platform];
+      await notify(
+        db,
+        row.userId,
+        args.approve ? "Akun tertaut disetujui" : "Penautan akun ditolak",
+        args.approve
+          ? `Akun ${label} @${row.username} sudah Disetujui. Kamu sekarang bisa memulai tugas ${label} dengan akun itu.`
+          : `Penautan akun ${label} @${row.username} ditolak admin${args.note ? `: ${args.note}` : ""}.${args.note.startsWith("Akun privat") ? " Tautkan ulang di halaman Akun Tertaut setelah akunmu publik." : " Tautkan ulang dengan screenshot profil yang benar di halaman Akun Tertaut."}`,
+      );
+      ctx.invalidateQueries();
+      return ok(
+        args.approve
+          ? `Akun ${label} @${row.username} Disetujui. Pekerja bisa memulai tugas ${label}.`
+          : `Penautan akun ${label} @${row.username} ditolak.`,
+      );
+    },
+  }),
+
   startTask: defineAction({
     description: "Starts a task for the signed-in user.",
     request: z.object({ token: z.string().max(200), taskId: z.number().int().positive() }),
@@ -1765,9 +2276,16 @@ export const Actions = {
       const user = await authUser(db, args.token);
       if (!user) return fail("Sesi berakhir. Silakan masuk lagi.");
       if (user.status === "suspended") return fail("Akun kamu dinonaktifkan admin.");
+      if (!emailVerified(user)) return fail(EMAIL_UNVERIFIED_MESSAGE);
       const taskRows = await db.select().from(schema.tasks).where(eq(schema.tasks.id, args.taskId)).limit(1);
       const task = taskRows[0];
-      if (!task || task.active !== 1) return fail("Tugas tidak tersedia.");
+      if (!task || task.active !== 1 || task.targetUrl.trim() === "") {
+        return fail("Tugas tidak tersedia.");
+      }
+      // Mandatory linked account: the worker must have an approved linked
+      // account for this task's platform before starting.
+      const linked = await requireLinkedAccount(db, user.id, task.platform);
+      if ("error" in linked) return fail(linked.error);
       if (task.campaignId) {
         const campaignRows = await db
           .select()
@@ -1788,6 +2306,29 @@ export const Actions = {
         const reserved = taken.filter((c) => c.status !== "rejected").length;
         if (reserved >= campaign.quantity) {
           return fail("Kuota kampanye ini sudah penuh. Coba tugas lain.");
+        }
+      }
+      if (task.orderId) {
+        // Task created by assigning a paid advertiser order to workers.
+        const orderRows = await db
+          .select()
+          .from(schema.orders)
+          .where(eq(schema.orders.id, task.orderId))
+          .limit(1);
+        const order = orderRows[0];
+        if (!order || (order.status !== "processing" && order.status !== "payment_success")) {
+          return fail("Pesanan untuk tugas ini sudah tidak aktif.");
+        }
+        if (order.userId === user.id) {
+          return fail("Kamu tidak bisa mengerjakan tugas dari pesananmu sendiri.");
+        }
+        const taken = await db
+          .select()
+          .from(schema.completions)
+          .where(eq(schema.completions.taskId, task.id));
+        const reserved = taken.filter((c) => c.status !== "rejected").length;
+        if (reserved >= order.quantity) {
+          return fail("Kuota pesanan ini sudah penuh. Coba tugas lain.");
         }
       }
       const existing = await db
@@ -1811,6 +2352,8 @@ export const Actions = {
           status: "in_progress",
           proof: "",
           reward: task.reward,
+          linkedAccountId: linked.account?.id ?? null,
+          linkedUsername: linked.account?.username ?? "",
           createdAt: Date.now(),
           submittedAt: null,
           reviewedAt: null,
@@ -1841,6 +2384,7 @@ export const Actions = {
         .from(schema.completions)
         .where(eq(schema.completions.id, args.completionId))
         .limit(1);
+      if (!emailVerified(user)) return fail(EMAIL_UNVERIFIED_MESSAGE);
       const completion = rows[0];
       if (!completion || completion.userId !== user.id) return fail("Tugas tidak ditemukan.");
       if (completion.status !== "in_progress") return fail("Tugas ini sudah dikirim atau selesai.");
@@ -1850,7 +2394,22 @@ export const Actions = {
         .where(eq(schema.tasks.id, completion.taskId))
         .limit(1);
       const submitTask = submitTaskRows[0];
-      if (submitTask?.campaignId) {
+      if (!submitTask) return fail("Tugas tidak ditemukan.");
+      // The proof must come from the approved linked account for this
+      // platform: re-check the link at submission time (covers tasks
+      // started before linking existed) and require the proof text to
+      // name that account, so admin can match proof to linked account.
+      const linked = await requireLinkedAccount(db, user.id, submitTask.platform);
+      if ("error" in linked) return fail(linked.error);
+      if (linked.account) {
+        const proofNorm = args.proof.toLowerCase().replace(/@/g, "");
+        if (!proofNorm.includes(linked.account.username.toLowerCase())) {
+          return fail(
+            `Bukti harus mencantumkan username akun ${LINKED_PLATFORM_LABELS[submitTask.platform as LinkedPlatform]} tertaut kamu (@${linked.account.username}), agar sesuai dengan akun yang sudah disetujui.`,
+          );
+        }
+      }
+      if (submitTask.campaignId) {
         const campaignRows = await db
           .select()
           .from(schema.campaigns)
@@ -1860,12 +2419,29 @@ export const Actions = {
           return fail("Kampanye untuk tugas ini sudah tidak aktif, bukti tidak bisa dikirim.");
         }
       }
+      if (submitTask.orderId) {
+        const orderRows = await db
+          .select()
+          .from(schema.orders)
+          .where(eq(schema.orders.id, submitTask.orderId))
+          .limit(1);
+        const order = orderRows[0];
+        if (!order || (order.status !== "processing" && order.status !== "payment_success")) {
+          return fail("Pesanan untuk tugas ini sudah tidak aktif, bukti tidak bisa dikirim.");
+        }
+      }
       // Conditional transition: a user can only move their own in-progress
       // task to "submitted" (Pending). "approved" is reachable solely through
       // adminReviewSubmission, so status can never be forged from here.
       const transitioned = await db
         .update(schema.completions)
-        .set({ status: "submitted", proof: args.proof, submittedAt: Date.now() })
+        .set({
+          status: "submitted",
+          proof: args.proof,
+          submittedAt: Date.now(),
+          linkedAccountId: linked.account?.id ?? completion.linkedAccountId,
+          linkedUsername: linked.account?.username ?? completion.linkedUsername,
+        })
         .where(
           and(
             eq(schema.completions.id, completion.id),
@@ -1876,6 +2452,12 @@ export const Actions = {
         .returning();
       if (!transitioned[0]) return fail("Tugas ini sudah dikirim atau selesai.");
       await notify(db, user.id, "Bukti terkirim", "Bukti tugas kamu sedang ditinjau admin.");
+      await notifyAdmins(
+        db,
+        user.id,
+        "Bukti tugas baru menunggu tinjauan",
+        `${user.name} mengirim bukti untuk "${submitTask.title}"${linked.account ? ` dengan akun tertaut @${linked.account.username}` : ""}. Tinjau per pekerja di Panel Admin.`,
+      );
       ctx.invalidateQueries();
       return ok("Bukti terkirim. Reward masuk setelah admin menyetujui.");
     },
@@ -1885,7 +2467,11 @@ export const Actions = {
     description: "Requests a balance withdrawal to DANA, OVO, GoPay, or bank.",
     request: z.object({
       token: z.string().max(200),
-      amount: z.number().int().min(1000, "Jumlah penarikan tidak valid").max(100000000),
+      amount: z
+        .number()
+        .int()
+        .min(10000, "Penarikan minimal Rp10.000")
+        .max(100000000),
       method: z.enum(["dana", "ovo", "gopay", "bank"]),
       accountName: z.string().trim().min(2, "Nama pemilik akun wajib diisi").max(80),
       accountNumber: z.string().trim().min(5, "Nomor akun minimal 5 karakter").max(40),
@@ -1896,6 +2482,7 @@ export const Actions = {
       const user = await authUser(db, args.token);
       if (!user) return fail("Sesi berakhir. Silakan masuk lagi.");
       if (user.status === "suspended") return fail("Akun kamu dinonaktifkan admin.");
+      if (!emailVerified(user)) return fail(EMAIL_UNVERIFIED_MESSAGE);
       const minWithdraw = await getMinWithdraw(db);
       if (args.amount < minWithdraw) {
         return fail(`Penarikan minimal Rp${minWithdraw.toLocaleString("id-ID")}.`);
@@ -1931,6 +2518,12 @@ export const Actions = {
         user.id,
         "Penarikan diajukan",
         `Penarikan Rp${args.amount.toLocaleString("id-ID")} sedang diproses admin.`,
+      );
+      await notifyAdmins(
+        db,
+        user.id,
+        "Penarikan baru menunggu diproses",
+        `${user.name} mengajukan penarikan Rp${args.amount.toLocaleString("id-ID")} ke ${args.method.toUpperCase()} ${args.accountNumber} a.n. ${args.accountName}.`,
       );
       ctx.invalidateQueries();
       return ok("Penarikan diajukan dan sedang diproses admin.");
@@ -2038,19 +2631,13 @@ export const Actions = {
         createdAt: now,
         updatedAt: now,
       });
-      if (user && user.role !== "admin") {
-        const admins = await db
-          .select()
-          .from(schema.users)
-          .where(eq(schema.users.role, "admin"));
-        for (const admin of admins) {
-          await notify(
-            db,
-            admin.id,
-            "Tiket dukungan baru",
-            `${user.name} membuat tiket “${args.subject}”. Balas dari Panel Admin.`,
-          );
-        }
+      if (!user || user.role !== "admin") {
+        await notifyAdmins(
+          db,
+          user?.id ?? null,
+          "Tiket dukungan baru",
+          `${user?.name ?? args.name} membuat tiket “${args.subject}”. Balas dari Panel Admin.`,
+        );
       }
       ctx.invalidateQueries();
       return ok(
@@ -2205,6 +2792,9 @@ export const Actions = {
       if (existingTask[0]?.campaignId) {
         return fail("Tugas kampanye tidak bisa diubah manual. Kelola lewat kampanyenya.");
       }
+      if (existingTask[0]?.orderId) {
+        return fail("Tugas pesanan pengiklan tidak bisa diubah manual. Kelola lewat pesanannya.");
+      }
       await db
         .update(schema.tasks)
         .set({
@@ -2239,6 +2829,9 @@ export const Actions = {
       if (existingTask[0]?.campaignId) {
         return fail("Tugas kampanye tidak bisa dihapus manual. Batalkan kampanyenya bila perlu.");
       }
+      if (existingTask[0]?.orderId) {
+        return fail("Tugas pesanan pengiklan tidak bisa dihapus manual. Kelola lewat pesanannya.");
+      }
       const taken = await db
         .select()
         .from(schema.completions)
@@ -2260,7 +2853,7 @@ export const Actions = {
       minWithdraw: z
         .number()
         .int()
-        .min(1000, "Minimum withdraw paling rendah Rp1.000")
+        .min(10000, "Minimum withdraw paling rendah Rp10.000")
         .max(10000000, "Minimum withdraw paling tinggi Rp10.000.000"),
     }),
     response: resultOut,
@@ -2485,12 +3078,14 @@ export const Actions = {
   }),
 
   adminManageUser: defineAction({
-    description: "Admin: changes a user's role or suspends/reactivates their account.",
+    description:
+      "Admin: changes a user's role, suspends/reactivates their account, or manually verifies/unverifies their email (no email service).",
     request: z.object({
       token: z.string().max(200),
       userId: z.number().int().positive(),
       role: z.enum(["user", "admin"]).optional(),
       status: z.enum(["active", "suspended"]).optional(),
+      emailVerified: z.boolean().optional(),
     }),
     response: resultOut,
     async handler(ctx, args) {
@@ -2513,6 +3108,12 @@ export const Actions = {
         .set({
           role: args.role ?? target.role,
           status: args.status ?? target.status,
+          emailVerified:
+            args.emailVerified === undefined
+              ? target.emailVerified
+              : args.emailVerified
+                ? 1
+                : 0,
         })
         .where(eq(schema.users.id, target.id));
       if (args.status === "suspended") {
@@ -2521,24 +3122,39 @@ export const Actions = {
       await notify(
         db,
         target.id,
-        "Akun diperbarui admin",
-        args.status === "suspended"
-          ? "Akun kamu dinonaktifkan admin. Hubungi support untuk bantuan."
-          : args.status === "active"
-            ? "Akun kamu diaktifkan kembali oleh admin."
-            : `Peran akun kamu diubah menjadi ${args.role === "admin" ? "admin" : "pengguna"}.`,
+        args.emailVerified === true
+          ? "Email terverifikasi"
+          : args.emailVerified === false
+            ? "Email belum terverifikasi"
+            : "Akun diperbarui admin",
+        args.emailVerified === true
+          ? "Email kamu sudah diverifikasi admin. Kamu sekarang bisa mengerjakan tugas dan menarik saldo."
+          : args.emailVerified === false
+            ? "Status verifikasi email kamu dicabut admin. Kamu tidak bisa mengerjakan tugas atau menarik saldo sampai diverifikasi lagi."
+            : args.status === "suspended"
+              ? "Akun kamu dinonaktifkan admin. Hubungi support untuk bantuan."
+              : args.status === "active"
+                ? "Akun kamu diaktifkan kembali oleh admin."
+                : `Peran akun kamu diubah menjadi ${args.role === "admin" ? "admin" : "pengguna"}.`,
       );
       ctx.invalidateQueries();
-      return ok(`Pengguna ${target.name} diperbarui.`);
+      return ok(
+        args.emailVerified === true
+          ? `Email ${target.name} (${target.email}) terverifikasi. Pengguna bisa mengerjakan tugas dan menarik saldo.`
+          : args.emailVerified === false
+            ? `Verifikasi email ${target.name} dicabut.`
+            : `Pengguna ${target.name} diperbarui.`,
+      );
     },
   }),
 
   adminReviewSubmission: defineAction({
-    description: "Admin: approves or rejects a submitted task proof; approval credits the reward once.",
+    description: "Admin: approves or rejects a submitted task proof (with an optional rejection reason shown to the worker); approval credits the reward once.",
     request: z.object({
       token: z.string().max(200),
       completionId: z.number().int().positive(),
       approve: z.boolean(),
+      note: z.string().trim().max(300).default(""),
     }),
     response: resultOut,
     async handler(ctx, args) {
@@ -2571,7 +3187,11 @@ export const Actions = {
       // never be credited twice for the same submission.
       const transitioned = await db
         .update(schema.completions)
-        .set({ status: args.approve ? "approved" : "rejected", reviewedAt: Date.now() })
+        .set({
+          status: args.approve ? "approved" : "rejected",
+          reviewedAt: Date.now(),
+          reviewNote: args.note,
+        })
         .where(
           and(
             eq(schema.completions.id, completion.id),
@@ -2614,7 +3234,7 @@ export const Actions = {
           db,
           owner.id,
           "Bukti ditolak",
-          `Bukti untuk "${taskTitle}" belum valid. Kamu bisa mengerjakan ulang tugasnya.`,
+          `Bukti untuk "${taskTitle}" belum valid${args.note ? `: ${args.note}` : ""}. Kamu bisa mengerjakan ulang tugasnya.`,
         );
         ctx.invalidateQueries();
         return ok("Bukti ditolak (Rejected).");
@@ -2676,6 +3296,71 @@ export const Actions = {
         }
       }
 
+      // Advertiser order progress: an approved proof fulfils one ordered
+      // unit; reaching the ordered quantity completes the order.
+      if (task?.orderId) {
+        const orderRows = await db
+          .select()
+          .from(schema.orders)
+          .where(eq(schema.orders.id, task.orderId))
+          .limit(1);
+        const order = orderRows[0];
+        if (order && (order.status === "processing" || order.status === "payment_success")) {
+          const taskCompletions = await db
+            .select()
+            .from(schema.completions)
+            .where(eq(schema.completions.taskId, task.id));
+          const approvedCount = taskCompletions.filter(
+            (c) => c.status === "approved",
+          ).length;
+          if (approvedCount >= order.quantity) {
+            const done = await db
+              .update(schema.orders)
+              .set({ status: "completed", completedAt: Date.now(), updatedAt: Date.now() })
+              .where(
+                and(
+                  eq(schema.orders.id, order.id),
+                  eq(schema.orders.status, order.status),
+                ),
+              )
+              .returning();
+            if (done[0]) {
+              await db
+                .update(schema.tasks)
+                .set({ active: 0 })
+                .where(eq(schema.tasks.id, task.id));
+              await recordOrderHistory(
+                db,
+                order.id,
+                order.status,
+                "completed",
+                admin.id,
+                `Pesanan selesai dikerjakan pekerja (${approvedCount}/${order.quantity})`,
+              );
+              await notify(
+                db,
+                order.userId,
+                "Pesanan selesai",
+                `Pesanan ${order.orderCode} (${order.serviceName} × ${order.quantity.toLocaleString("id-ID")}) selesai dikerjakan pekerja. Status: Selesai.`,
+              );
+            }
+          } else if (order.status === "payment_success") {
+            await db
+              .update(schema.orders)
+              .set({ status: "processing", updatedAt: Date.now() })
+              .where(eq(schema.orders.id, order.id));
+            await recordOrderHistory(
+              db,
+              order.id,
+              "payment_success",
+              "processing",
+              admin.id,
+              `Pekerja mulai mengerjakan pesanan (${approvedCount}/${order.quantity} selesai)`,
+            );
+          }
+        }
+      }
+
       // Referral bonus: paid exactly once, only after the invited friend's
       // first approved task, and only to an active referrer.
       if (owner.referredBy && owner.referralBonusPaid === 0) {
@@ -2725,11 +3410,18 @@ export const Actions = {
 
   adminReviewWithdrawal: defineAction({
     description:
-      "Admin: moves a withdrawal to Processing, Completed (after manual payout), or Rejected (refunds balance).",
+      "Admin: moves a withdrawal to Processing, Completed (after manual payout, with transfer proof screenshot/link/reference shown to the user), or Rejected (refunds balance).",
     request: z.object({
       token: z.string().max(200),
       withdrawalId: z.number().int().positive(),
       decision: z.enum(["processing", "completed", "rejected"]),
+      // Transfer proof for Completed: screenshot data URL (downscaled in
+      // the browser), proof link, or transfer reference number.
+      transferProof: z
+        .string()
+        .trim()
+        .max(PROOF_IMAGE_MAX_CHARS, "Bukti transfer terlalu besar. Gunakan gambar yang lebih kecil.")
+        .default(""),
     }),
     response: resultOut,
     async handler(ctx, args) {
@@ -2742,8 +3434,39 @@ export const Actions = {
         .where(eq(schema.withdrawals.id, args.withdrawalId))
         .limit(1);
       const withdrawal = rows[0];
-      if (!withdrawal || (withdrawal.status !== "pending" && withdrawal.status !== "processing")) {
+      if (!withdrawal) return fail("Penarikan tidak ditemukan.");
+      const transferProof = args.transferProof.trim();
+      if (
+        transferProof &&
+        transferProof.startsWith("data:") &&
+        !PROOF_IMAGE_DATA_URL.test(transferProof)
+      ) {
+        return fail("Bukti transfer harus berupa gambar PNG, JPG, atau WebP, tautan bukti, atau nomor referensi transfer.");
+      }
+      // A withdrawal completed before transfer proof existed can still get
+      // its proof attached afterwards.
+      if (withdrawal.status === "completed" && args.decision === "completed") {
+        if (transferProof.length < 3) {
+          return fail("Isi bukti transfer (screenshot, tautan bukti, atau nomor referensi) untuk penarikan yang sudah Completed ini.");
+        }
+        await db
+          .update(schema.withdrawals)
+          .set({ transferProof })
+          .where(eq(schema.withdrawals.id, withdrawal.id));
+        await notify(
+          db,
+          withdrawal.userId,
+          "Bukti transfer penarikan tersedia",
+          `Bukti transfer penarikan Rp${withdrawal.amount.toLocaleString("id-ID")} sudah ditambahkan admin. Lihat di halaman Withdraw / Riwayat Transaksi.`,
+        );
+        ctx.invalidateQueries();
+        return ok("Bukti transfer disimpan dan tampil ke pengguna.");
+      }
+      if (withdrawal.status !== "pending" && withdrawal.status !== "processing") {
         return fail("Penarikan tidak ditemukan atau sudah selesai diproses.");
+      }
+      if (args.decision === "completed" && transferProof.length < 3) {
+        return fail("Sertakan bukti transfer dulu (upload screenshot, tautan bukti, atau nomor referensi transfer) sebelum menandai Completed, agar pengguna tahu uangnya benar-benar sudah dikirim.");
       }
       if (args.decision === "processing" && withdrawal.status !== "pending") {
         return fail("Penarikan ini sudah dalam status Processing.");
@@ -2760,6 +3483,8 @@ export const Actions = {
         .update(schema.withdrawals)
         .set({
           status: args.decision,
+          transferProof:
+            args.decision === "completed" ? transferProof : withdrawal.transferProof,
           reviewedAt: args.decision === "processing" ? withdrawal.reviewedAt : Date.now(),
         })
         .where(
@@ -2805,10 +3530,10 @@ export const Actions = {
           db,
           owner.id,
           "Penarikan berhasil",
-          `Rp${withdrawal.amount.toLocaleString("id-ID")} sudah dikirim ke ${withdrawal.method.toUpperCase()} ${withdrawal.accountNumber}.`,
+          `Rp${withdrawal.amount.toLocaleString("id-ID")} sudah dikirim ke ${withdrawal.method.toUpperCase()} ${withdrawal.accountNumber}. Bukti transfer dari admin bisa dilihat di halaman Withdraw / Riwayat Transaksi.`,
         );
         ctx.invalidateQueries();
-        return ok("Penarikan ditandai Completed. Pastikan dana sudah dikirim manual.");
+        return ok("Penarikan ditandai Completed beserta bukti transfernya. Bukti tampil ke pengguna di Withdraw / Riwayat Transaksi.");
       }
       await db
         .update(schema.users)
@@ -2887,6 +3612,12 @@ export const Actions = {
         createdAt: Date.now(),
         reviewedAt: null,
       });
+      await notifyAdmins(
+        db,
+        user.id,
+        "Isi saldo pengiklan menunggu persetujuan",
+        `${user.name} mengajukan isi saldo pengiklan Rp${args.amount.toLocaleString("id-ID")} via ${PAYMENT_METHOD_LABELS[args.method]}. Periksa bukti transfernya di Panel Admin.`,
+      );
       await notify(
         db,
         user.id,
@@ -2909,7 +3640,10 @@ export const Actions = {
         .number()
         .int()
         .min(1, "Jumlah minimal 1")
-        .max(1000000, "Jumlah maksimal 1.000.000"),
+        .max(
+          MAX_ORDER_QUANTITY,
+          "Jumlah maksimal 10.000 per pesanan karena pemenuhan dilakukan manual oleh admin/pekerja",
+        ),
       paymentChoice: z.enum(["dana", "gopay", "ovo", "bank", "qris", "balance"]),
     }),
     response: resultOut,
@@ -2927,9 +3661,10 @@ export const Actions = {
       if (!service || service.active !== 1) {
         return fail("Layanan ini tidak tersedia. Pilih layanan lain.");
       }
-      if (args.quantity < service.minQuantity || args.quantity > service.maxQuantity) {
+      const effectiveMax = Math.min(service.maxQuantity, MAX_ORDER_QUANTITY);
+      if (args.quantity < service.minQuantity || args.quantity > effectiveMax) {
         return fail(
-          `Jumlah untuk ${service.name} harus antara ${service.minQuantity.toLocaleString("id-ID")} dan ${service.maxQuantity.toLocaleString("id-ID")}.`,
+          `Jumlah untuk ${service.name} harus antara ${service.minQuantity.toLocaleString("id-ID")} dan ${effectiveMax.toLocaleString("id-ID")}. Batas maksimum 10.000 per pesanan karena pemenuhan dilakukan manual oleh admin/pekerja.`,
         );
       }
       let parsed: URL;
@@ -3118,6 +3853,16 @@ export const Actions = {
         }
         return fail("Pesanan gagal dibuat, saldo tidak jadi dipotong. Coba lagi.");
       }
+      await notifyAdmins(
+        db,
+        user.id,
+        payFromBalance
+          ? "Pesanan pengiklan siap ditugaskan ke pekerja"
+          : "Pesanan pengiklan baru",
+        payFromBalance
+          ? `Pesanan ${orderCode} (${service.name} × ${args.quantity.toLocaleString("id-ID")}) dibayar dari saldo pengiklan dan siap ditugaskan ke pekerja di Panel Admin.`
+          : `Pesanan ${orderCode} (${service.name} × ${args.quantity.toLocaleString("id-ID")}) dibuat dan menunggu pembayaran pembeli.`,
+      );
       await notify(
         db,
         user.id,
@@ -3373,7 +4118,7 @@ export const Actions = {
         );
         ctx.invalidateQueries();
         return ok(
-          `Pembayaran pesanan ${order.orderCode} terverifikasi. Status: Pembayaran Berhasil, pesanan siap diproses.`,
+          `Pembayaran pesanan ${order.orderCode} terverifikasi. Status: Pembayaran Berhasil. Tugaskan pesanan ini ke pekerja dari Panel Admin agar bisa diklaim dan dikerjakan.`,
         );
       }
       const transitioned = await db
@@ -3419,6 +4164,119 @@ export const Actions = {
       ctx.invalidateQueries();
       return ok(
         `Bukti pembayaran pesanan ${order.orderCode} ditolak. Pesanan kembali Menunggu Pembayaran.`,
+      );
+    },
+  }),
+
+  adminAssignOrderToWorkers: defineAction({
+    description:
+      "Admin: assigns a payment-verified advertiser order to workers by opening it as a claimable task with the order target and quantity; approved worker proofs advance the order to Selesai.",
+    request: z.object({
+      token: z.string().max(200),
+      orderId: z.number().int().positive(),
+      rewardPerWorker: z
+        .number()
+        .int()
+        .min(50, "Reward per pekerja minimal Rp50")
+        .max(1000000, "Reward per pekerja maksimal Rp1.000.000"),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const admin = await authUser(db, args.token);
+      if (!admin || admin.role !== "admin") {
+        return fail("Hanya admin yang bisa menugaskan pesanan ke pekerja.");
+      }
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.orderId))
+        .limit(1);
+      const order = rows[0];
+      if (!order) return fail("Pesanan tidak ditemukan.");
+      if (!order.paymentVerifiedAt) {
+        return fail(
+          "Pembayaran pesanan ini belum terverifikasi. Verifikasi pembayaran dulu sebelum menugaskannya ke pekerja.",
+        );
+      }
+      if (order.status !== "payment_success" && order.status !== "processing") {
+        return fail(
+          `Pesanan berstatus ${ORDER_STATUS_LABELS[order.status] ?? order.status} tidak bisa ditugaskan ke pekerja.`,
+        );
+      }
+      if (!LINKED_PLATFORMS.includes(order.platform as LinkedPlatform)) {
+        return fail("Platform pesanan ini tidak didukung untuk tugas pekerja.");
+      }
+      const existing = await db
+        .select()
+        .from(schema.tasks)
+        .where(eq(schema.tasks.orderId, order.id))
+        .limit(1);
+      if (existing[0]) {
+        return fail(
+          "Pesanan ini sudah ditugaskan ke pekerja. Progresnya mengikuti bukti pekerja yang disetujui sampai Selesai.",
+        );
+      }
+      const svc = SERVICES[order.serviceSlug as ServiceKey];
+      const title = svc?.taskTitle ?? `Kerjakan: ${order.serviceName}`;
+      const description =
+        svc?.taskDescription ??
+        `Kerjakan layanan ${order.serviceName} pada tautan tujuan sesuai instruksi, lalu kirim bukti pengerjaanmu.`;
+      const policyError = taskPolicyError(title, description);
+      if (policyError) return fail(policyError);
+      const inserted = await db
+        .insert(schema.tasks)
+        .values({
+          platform: order.platform as LinkedPlatform,
+          title,
+          description,
+          reward: args.rewardPerWorker,
+          estMinutes: svc?.estMinutes ?? 2,
+          targetUrl: order.targetUrl,
+          proofHint: svc?.proofHint ?? "Username akun kamu",
+          active: 1,
+          popular: 0,
+          campaignId: null,
+          orderId: order.id,
+          createdAt: Date.now(),
+        })
+        .returning();
+      if (!inserted[0]) return fail("Penugasan gagal dibuat, coba lagi.");
+      const now = Date.now();
+      if (order.status === "payment_success") {
+        await db
+          .update(schema.orders)
+          .set({ status: "processing", updatedAt: now })
+          .where(
+            and(eq(schema.orders.id, order.id), eq(schema.orders.status, "payment_success")),
+          );
+        await recordOrderHistory(
+          db,
+          order.id,
+          "payment_success",
+          "processing",
+          admin.id,
+          `Pesanan ditugaskan ke pekerja (target ${order.quantity.toLocaleString("id-ID")}, reward Rp${args.rewardPerWorker.toLocaleString("id-ID")} per pekerja)`,
+        );
+      } else {
+        await recordOrderHistory(
+          db,
+          order.id,
+          order.status,
+          order.status,
+          admin.id,
+          `Pesanan ditugaskan ke pekerja (target ${order.quantity.toLocaleString("id-ID")}, reward Rp${args.rewardPerWorker.toLocaleString("id-ID")} per pekerja)`,
+        );
+      }
+      await notify(
+        db,
+        order.userId,
+        "Pesanan sedang dikerjakan pekerja",
+        `Pesanan ${order.orderCode} (${order.serviceName} × ${order.quantity.toLocaleString("id-ID")}) dibuka sebagai tugas untuk pekerja. Status: Sedang Diproses, progres mengikuti pengerjaan pekerja sampai Selesai.`,
+      );
+      ctx.invalidateQueries();
+      return ok(
+        `Pesanan ${order.orderCode} ditugaskan ke pekerja sebagai tugas "${title}" (target ${order.quantity.toLocaleString("id-ID")}, reward Rp${args.rewardPerWorker.toLocaleString("id-ID")} per pekerja). Pekerja bisa mengklaimnya di Daftar Tugas; status pesanan mengikuti progres sampai Selesai.`,
       );
     },
   }),
@@ -3478,6 +4336,13 @@ export const Actions = {
         )
         .returning();
       if (!transitioned[0]) return fail("Status pesanan sudah berubah. Muat ulang halaman.");
+      if (args.status === "completed" || args.status === "failed") {
+        // Close the worker task assigned from this order, if any.
+        await db
+          .update(schema.tasks)
+          .set({ active: 0 })
+          .where(eq(schema.tasks.orderId, order.id));
+      }
       if (args.status === "failed" && order.status === "awaiting_verification") {
         await db
           .update(schema.orderPayments)
@@ -3572,6 +4437,10 @@ export const Actions = {
         )
         .returning();
       if (!transitioned[0]) return fail("Pesanan ini sudah di-refund sebelumnya.");
+      await db
+        .update(schema.tasks)
+        .set({ active: 0 })
+        .where(eq(schema.tasks.orderId, order.id));
       if (args.refundMethod === "balance") {
         await creditAdvertiser(
           db,
@@ -3623,8 +4492,12 @@ export const Actions = {
         .int()
         .min(1000, "Harga per 1.000 minimal Rp1.000")
         .max(100000000, "Harga per 1.000 maksimal Rp100.000.000"),
-      minQuantity: z.number().int().min(1, "Jumlah minimal minimal 1").max(1000000),
-      maxQuantity: z.number().int().min(1).max(1000000, "Jumlah maksimal 1.000.000"),
+      minQuantity: z.number().int().min(1, "Jumlah minimal minimal 1").max(MAX_ORDER_QUANTITY),
+      maxQuantity: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_ORDER_QUANTITY, "Jumlah maksimal paling tinggi 10.000 karena pemenuhan manual"),
       targetHint: z.string().trim().max(200).default(""),
     }),
     response: resultOut,
@@ -3690,8 +4563,12 @@ export const Actions = {
         .int()
         .min(1000, "Harga per 1.000 minimal Rp1.000")
         .max(100000000, "Harga per 1.000 maksimal Rp100.000.000"),
-      minQuantity: z.number().int().min(1, "Jumlah minimal minimal 1").max(1000000),
-      maxQuantity: z.number().int().min(1).max(1000000, "Jumlah maksimal 1.000.000"),
+      minQuantity: z.number().int().min(1, "Jumlah minimal minimal 1").max(MAX_ORDER_QUANTITY),
+      maxQuantity: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_ORDER_QUANTITY, "Jumlah maksimal paling tinggi 10.000 karena pemenuhan manual"),
       targetHint: z.string().trim().max(200).default(""),
       active: z.boolean(),
     }),

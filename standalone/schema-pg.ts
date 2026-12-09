@@ -21,6 +21,8 @@ export const users = pgTable("users", {
   totalEarned: money("total_earned").notNull().default(0),
   xp: integer("xp").notNull().default(0),
   status: text("status", { enum: ["active", "suspended"] }).notNull().default("active"),
+  // Mirrors server/src/schema.ts: manual admin email verification.
+  emailVerified: integer("email_verified").notNull().default(0),
   referralBonusPaid: integer("referral_bonus_paid").notNull().default(0),
   failedLogins: integer("failed_logins").notNull().default(0),
   lockedUntil: epochMs("locked_until").notNull().default(0),
@@ -47,6 +49,7 @@ export const tasks = pgTable("tasks", {
   active: integer("active").notNull().default(1),
   popular: integer("popular").notNull().default(0),
   campaignId: integer("campaign_id"),
+  orderId: integer("order_id"),
   createdAt: epochMs("created_at").notNull(),
 });
 
@@ -61,9 +64,33 @@ export const completions = pgTable("completions", {
     .default("in_progress"),
   proof: text("proof").notNull().default(""),
   reward: money("reward").notNull(),
+  // Snapshot of the approved linked account used for this task; mirrors
+  // server/src/schema.ts.
+  linkedAccountId: integer("linked_account_id"),
+  linkedUsername: text("linked_username").notNull().default(""),
+  reviewNote: text("review_note").notNull().default(""),
   createdAt: epochMs("created_at").notNull(),
   submittedAt: epochMs("submitted_at"),
   reviewedAt: epochMs("reviewed_at"),
+});
+
+// Worker linked social accounts (one approved account per platform is
+// required before starting tasks there). Mirrors server/src/schema.ts.
+export const linkedAccounts = pgTable("linked_accounts", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull(),
+  platform: text("platform", {
+    enum: ["instagram", "tiktok", "youtube", "telegram"],
+  }).notNull(),
+  username: text("username").notNull(),
+  proofImage: text("proof_image").notNull(),
+  status: text("status", { enum: ["pending", "approved", "rejected"] })
+    .notNull()
+    .default("pending"),
+  adminNote: text("admin_note").notNull().default(""),
+  createdAt: epochMs("created_at").notNull(),
+  reviewedAt: epochMs("reviewed_at"),
+  reviewedBy: integer("reviewed_by"),
 });
 
 export const transactions = pgTable("transactions", {
@@ -88,6 +115,7 @@ export const withdrawals = pgTable("withdrawals", {
   status: text("status", { enum: ["pending", "processing", "completed", "rejected"] })
     .notNull()
     .default("pending"),
+  transferProof: text("transfer_proof").notNull().default(""),
   createdAt: epochMs("created_at").notNull(),
   reviewedAt: epochMs("reviewed_at"),
 });
@@ -143,6 +171,7 @@ export const settings = pgTable("settings", {
   supportTelegramSeeded: integer("support_telegram_seeded").notNull().default(0),
   topupInstructions: text("topup_instructions").notNull().default(""),
   servicesSeeded: integer("services_seeded").notNull().default(0),
+  emailVerificationSeeded: integer("email_verification_seeded").notNull().default(0),
 });
 
 export const campaignServices = pgTable("campaign_services", {
@@ -213,7 +242,7 @@ export const services = pgTable("services", {
   description: text("description").notNull().default(""),
   pricePer1000: money("price_per_1000").notNull(),
   minQuantity: integer("min_quantity").notNull().default(10),
-  maxQuantity: integer("max_quantity").notNull().default(100000),
+  maxQuantity: integer("max_quantity").notNull().default(10000),
   targetHint: text("target_hint").notNull().default(""),
   active: integer("active").notNull().default(1),
   sortOrder: integer("sort_order").notNull().default(0),

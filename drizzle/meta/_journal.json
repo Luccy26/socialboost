@@ -78,6 +78,27 @@
       "when": 1796823062548,
       "tag": "0011_default_telegram_support_link",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796830893019,
+      "tag": "0012_linked_accounts_worker_verification",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796831059204,
+      "tag": "0013_completion_review_note",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1796832959345,
+      "tag": "0014_admin_alerts_email_verification_order_assignment_transfer_proof",
+      "breakpoints": true
     }
   ]
 }

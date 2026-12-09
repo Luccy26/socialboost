@@ -60,6 +60,7 @@ const PG_DDL = [
      advertiser_balance BIGINT NOT NULL DEFAULT 0,
      total_earned BIGINT NOT NULL DEFAULT 0, xp INTEGER NOT NULL DEFAULT 0,
      status TEXT NOT NULL DEFAULT 'active',
+     email_verified INTEGER NOT NULL DEFAULT 0,
      referral_bonus_paid INTEGER NOT NULL DEFAULT 0,
      failed_logins INTEGER NOT NULL DEFAULT 0,
      locked_until BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL)`,
@@ -70,7 +71,7 @@ const PG_DDL = [
      description TEXT NOT NULL, reward BIGINT NOT NULL,
      est_minutes INTEGER NOT NULL DEFAULT 2, target_url TEXT NOT NULL DEFAULT '',
      proof_hint TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
-     popular INTEGER NOT NULL DEFAULT 0, campaign_id INTEGER,
+     popular INTEGER NOT NULL DEFAULT 0, campaign_id INTEGER, order_id INTEGER,
      created_at BIGINT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS completions (
      id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL, task_id INTEGER NOT NULL,
@@ -79,6 +80,22 @@ const PG_DDL = [
      submitted_at BIGINT, reviewed_at BIGINT)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS completions_one_active_per_task
      ON completions (user_id, task_id) WHERE status != 'rejected'`,
+  // Worker linked social accounts: an approved account per platform is
+  // required before starting tasks there; proof_image is the profile
+  // screenshot as a data URL. CREATE TABLE IF NOT EXISTS is safe on the
+  // existing Railway database (no data touched).
+  `CREATE TABLE IF NOT EXISTS linked_accounts (
+     id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL,
+     platform TEXT NOT NULL, username TEXT NOT NULL,
+     proof_image TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'pending',
+     admin_note TEXT NOT NULL DEFAULT '',
+     created_at BIGINT NOT NULL, reviewed_at BIGINT,
+     reviewed_by INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS linked_accounts_user_platform_idx
+     ON linked_accounts (user_id, platform, id)`,
+  `CREATE INDEX IF NOT EXISTS linked_accounts_status_idx
+     ON linked_accounts (status, id)`,
   `CREATE TABLE IF NOT EXISTS transactions (
      id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL, type TEXT NOT NULL,
      amount BIGINT NOT NULL, description TEXT NOT NULL,
@@ -87,6 +104,7 @@ const PG_DDL = [
      id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL, amount BIGINT NOT NULL,
      method TEXT NOT NULL, account_name TEXT NOT NULL,
      account_number TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+     transfer_proof TEXT NOT NULL DEFAULT '',
      created_at BIGINT NOT NULL, reviewed_at BIGINT)`,
   `CREATE TABLE IF NOT EXISTS notifications (
      id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL,
@@ -169,7 +187,7 @@ const PG_DDL = [
      id SERIAL PRIMARY KEY, slug TEXT NOT NULL UNIQUE, platform TEXT NOT NULL,
      name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
      price_per_1000 BIGINT NOT NULL, min_quantity INTEGER NOT NULL DEFAULT 10,
-     max_quantity INTEGER NOT NULL DEFAULT 100000,
+     max_quantity INTEGER NOT NULL DEFAULT 10000,
      target_hint TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
      sort_order INTEGER NOT NULL DEFAULT 0,
      fulfillment_type TEXT NOT NULL DEFAULT 'manual',
@@ -322,6 +340,17 @@ async function initialize(): Promise<void> {
     ["payment_methods", "qr_image TEXT NOT NULL DEFAULT ''"],
     ["orders", "payment_qr_image TEXT NOT NULL DEFAULT ''"],
     ["advertiser_topups", "qr_image TEXT NOT NULL DEFAULT ''"],
+    // Linked-account snapshot on completions (linked_accounts table itself
+    // is CREATE TABLE IF NOT EXISTS above, safe on existing databases).
+    ["completions", "linked_account_id INTEGER"],
+    ["completions", "linked_username TEXT NOT NULL DEFAULT ''"],
+    ["completions", "review_note TEXT NOT NULL DEFAULT ''"],
+    // Manual admin email verification + grandfather marker, admin
+    // transfer proof on withdrawals, and order->worker task assignment.
+    ["users", "email_verified INTEGER NOT NULL DEFAULT 0"],
+    ["settings", "email_verification_seeded INTEGER NOT NULL DEFAULT 0"],
+    ["withdrawals", "transfer_proof TEXT NOT NULL DEFAULT ''"],
+    ["tasks", "order_id INTEGER"],
   ];
   for (const [table, column] of extraColumns) {
     const definition =
@@ -349,6 +378,22 @@ async function initialize(): Promise<void> {
               ELSE support_telegram_url END,
             support_telegram_seeded = 1
       WHERE id = 1 AND support_telegram_seeded = 0`,
+  );
+  // One-time: accounts that existed before email verification are
+  // grandfathered as verified so nobody already using the site gets
+  // locked out of tasks/withdrawals. The marker stops later restarts
+  // from auto-verifying new unverified registrations.
+  await handle.exec(
+    `UPDATE users SET email_verified = 1
+      WHERE EXISTS (SELECT 1 FROM settings WHERE id = 1 AND email_verification_seeded = 0)`,
+  );
+  await handle.exec(
+    "UPDATE settings SET email_verification_seeded = 1 WHERE id = 1 AND email_verification_seeded = 0",
+  );
+  // Manual fulfillment cap: no service may offer more than 10,000 units
+  // per order, including rows seeded with the old 100,000 maximum.
+  await handle.exec(
+    "UPDATE services SET max_quantity = 10000 WHERE max_quantity > 10000",
   );
   // Tickets created before updated_at existed sort by their creation time.
   await handle.exec(
@@ -460,8 +505,9 @@ async function handleAction(req: Request): Promise<Response> {
     return json({ error: "Terlalu banyak permintaan. Coba lagi sebentar." }, 429);
   }
   const length = Number(req.headers.get("content-length") ?? 0);
-  // 2 MB: admin QRIS image replacement travels as a data URL in the action
-  // payload (server caps it at 1.6M chars); everything else is far smaller.
+  // 2 MB: admin QRIS image replacement and worker linked-account profile
+  // screenshots travel as data URLs in the action payload (server caps
+  // each at 1.6M chars); everything else is far smaller.
   if (length > 2_097_152) return json({ error: "Permintaan terlalu besar." }, 413);
 
   let payload: { action?: unknown; args?: unknown };

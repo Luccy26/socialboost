@@ -15,6 +15,11 @@ export const users = sqliteTable("users", {
   totalEarned: integer("total_earned").notNull().default(0),
   xp: integer("xp").notNull().default(0),
   status: text("status", { enum: ["active", "suspended"] }).notNull().default("active"),
+  // Email verification: there is no email service, so a new account starts
+  // unverified (0) and an admin verifies it manually in Panel Admin.
+  // Unverified accounts cannot start tasks or withdraw. Accounts that
+  // existed before this column were grandfathered as verified (migration).
+  emailVerified: integer("email_verified").notNull().default(0),
   referralBonusPaid: integer("referral_bonus_paid").notNull().default(0),
   failedLogins: integer("failed_logins").notNull().default(0),
   lockedUntil: integer("locked_until").notNull().default(0),
@@ -42,6 +47,9 @@ export const tasks = sqliteTable("tasks", {
   popular: integer("popular").notNull().default(0),
   // Set when the task was auto-created by an advertiser campaign.
   campaignId: integer("campaign_id"),
+  // Set when admin assigned a paid advertiser order to workers as this
+  // task; approved completions count toward the order quantity.
+  orderId: integer("order_id"),
   createdAt: integer("created_at").notNull(),
 });
 
@@ -56,9 +64,44 @@ export const completions = sqliteTable("completions", {
     .default("in_progress"),
   proof: text("proof").notNull().default(""),
   reward: integer("reward").notNull(),
+  // Snapshot of the worker's approved linked account for this task's
+  // platform, taken when the task is started and refreshed on proof
+  // submission, so admin reviews the proof against the exact account the
+  // worker was required to use even if they link a different account later.
+  // Null/"" only on completions created before linked accounts existed.
+  linkedAccountId: integer("linked_account_id"),
+  linkedUsername: text("linked_username").notNull().default(""),
+  // Admin's note on review, shown to the worker (rejection reason).
+  reviewNote: text("review_note").notNull().default(""),
   createdAt: integer("created_at").notNull(),
   submittedAt: integer("submitted_at"),
   reviewedAt: integer("reviewed_at"),
+});
+
+// A worker's linked social account for one platform. Workers must link
+// (and admin must approve) an account per platform before starting tasks
+// on that platform. Each submission is its own row: replacing an account
+// creates a new pending row that needs fresh verification, while the
+// previously approved row stays usable until the replacement is approved
+// (the newest approved row per user+platform is the active one). The
+// proof screenshot of the account profile is stored as a data URL
+// (downscaled in the browser, size-capped server-side), like the QRIS
+// replacement image.
+export const linkedAccounts = sqliteTable("linked_accounts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userId: integer("user_id").notNull(),
+  platform: text("platform", {
+    enum: ["instagram", "tiktok", "youtube", "telegram"],
+  }).notNull(),
+  username: text("username").notNull(),
+  proofImage: text("proof_image").notNull(),
+  status: text("status", { enum: ["pending", "approved", "rejected"] })
+    .notNull()
+    .default("pending"),
+  adminNote: text("admin_note").notNull().default(""),
+  createdAt: integer("created_at").notNull(),
+  reviewedAt: integer("reviewed_at"),
+  reviewedBy: integer("reviewed_by"),
 });
 
 export const transactions = sqliteTable("transactions", {
@@ -83,6 +126,10 @@ export const withdrawals = sqliteTable("withdrawals", {
   status: text("status", { enum: ["pending", "processing", "completed", "rejected"] })
     .notNull()
     .default("pending"),
+  // Admin's transfer proof when marking Completed: a screenshot data URL,
+  // a proof link, or the transfer reference number. Shown to the user in
+  // Withdraw / Riwayat Transaksi. "" on withdrawals completed before this.
+  transferProof: text("transfer_proof").notNull().default(""),
   createdAt: integer("created_at").notNull(),
   reviewedAt: integer("reviewed_at"),
 });
@@ -159,6 +206,10 @@ export const settings = sqliteTable("settings", {
   // Set once the default manual-order services have been seeded, so an admin
   // who deletes every service does not get them resurrected on next load.
   servicesSeeded: integer("services_seeded").notNull().default(0),
+  // Set once pre-existing accounts have been grandfathered as
+  // email-verified (standalone startup), so new unverified accounts are
+  // never auto-verified by a later restart.
+  emailVerificationSeeded: integer("email_verification_seeded").notNull().default(0),
 });
 
 // Advertiser services with admin-set price per 1,000 units. Rows only exist
@@ -239,7 +290,7 @@ export const services = sqliteTable("services", {
   description: text("description").notNull().default(""),
   pricePer1000: integer("price_per_1000").notNull(),
   minQuantity: integer("min_quantity").notNull().default(10),
-  maxQuantity: integer("max_quantity").notNull().default(100000),
+  maxQuantity: integer("max_quantity").notNull().default(10000),
   targetHint: text("target_hint").notNull().default(""),
   active: integer("active").notNull().default(1),
   sortOrder: integer("sort_order").notNull().default(0),
