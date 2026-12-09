@@ -1,0 +1,3270 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+ArrowDownToLine,
+ArrowRight,
+BadgeCheck,
+Bell,
+Check,
+ChevronDown,
+CircleCheck,
+CircleQuestionMark,
+CircleX,
+ClipboardCheck,
+Clock,
+Coins,
+Copy,
+ExternalLink,
+Eye,
+EyeOff,
+Flame,
+Gift,
+Landmark,
+LayoutDashboard,
+LifeBuoy,
+ListTodo,
+Lock,
+LogOut,
+Mail,
+Moon,
+Plus,
+ReceiptText,
+Search,
+ShieldCheck,
+Smartphone,
+Sparkles,
+Sun,
+Target,
+TrendingUp,
+Trophy,
+User,
+Users,
+Wallet,
+X,
+Zap,
+} from "lucide-react";
+import { api, type ApiResponse } from "./api";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
+
+const FIELDS = actionFields<typeof Actions>();
+
+type State = ApiResponse<typeof api, "getState">;
+type Task = State["tasks"][number];
+type Completion = State["completions"][number];
+type Tx = State["transactions"][number];
+type AppUser = NonNullable<State["user"]>;
+
+type Page =
+  | "landing"
+  | "login"
+  | "register"
+  | "dashboard"
+  | "tasks"
+  | "my-tasks"
+  | "wallet"
+  | "withdraw"
+  | "referral"
+  | "profile"
+  | "transactions"
+  | "faq"
+  | "support"
+  | "admin";
+
+const PLATFORMS = [
+  { id: "instagram", label: "Instagram", color: "#E1306C", soft: "rgba(225,48,108,0.12)" },
+  { id: "tiktok", label: "TikTok", color: "#25F4EE", soft: "rgba(37,244,238,0.14)" },
+  { id: "youtube", label: "YouTube", color: "#FF0033", soft: "rgba(255,0,51,0.10)" },
+  { id: "telegram", label: "Telegram", color: "#229ED9", soft: "rgba(34,158,217,0.12)" },
+] as const;
+
+function platformMeta(id: string) {
+  return PLATFORMS.find((p) => p.id === id) ?? PLATFORMS[0];
+}
+
+function fmtRp(n: number): string {
+  return `Rp${Math.abs(n).toLocaleString("id-ID")}`;
+}
+
+function fmtDate(ts: number): string {
+  return new Date(ts).toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+function fmtDateTime(ts: number): string {
+  return new Date(ts).toLocaleString("id-ID", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+// Referral links are built only from the admin-configured public base URL
+// (Panel Admin → Pengaturan platform). Until the site is deployed publicly
+// and that URL is filled in, there is no link to share — only the code.
+function referralLink(publicBaseUrl: string, code: string): string {
+  if (!publicBaseUrl) return "";
+  return `${publicBaseUrl}/?ref=${encodeURIComponent(code)}`;
+}
+
+// Reads an incoming referral code from the address the visitor arrived with:
+// ?ref=KODE, #ref=KODE, or #/register?ref=KODE. The code is remembered so it
+// still prefills registration if the visitor browses first.
+function incomingReferralCode(): string {
+  try {
+    const fromSearch = new URLSearchParams(window.location.search).get("ref");
+    const hash = window.location.hash.replace(/^#\/?/, "");
+    const fromHash = new URLSearchParams(hash.includes("?") ? hash.slice(hash.indexOf("?") + 1) : hash).get("ref");
+    const code = (fromSearch ?? fromHash ?? "").trim().toUpperCase().slice(0, 30);
+    if (code) {
+      try {
+        localStorage.setItem("socialboost-ref", code);
+      } catch {
+        /* ignore */
+      }
+      return code;
+    }
+    return localStorage.getItem("socialboost-ref") ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function levelOf(xp: number): { level: number; into: number; span: number; pct: number } {
+  const level = Math.floor(Math.sqrt(xp / 100)) + 1;
+  const floorXp = (level - 1) * (level - 1) * 100;
+  const nextXp = level * level * 100;
+  const into = xp - floorXp;
+  const span = nextXp - floorXp;
+  return { level, into, span, pct: Math.min(100, Math.round((into / span) * 100)) };
+}
+
+function PlatformIcon({ platform, size = 22 }: { platform: string; size?: number }) {
+  const common = {
+    width: size,
+    height: size,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 2,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true,
+  };
+  if (platform === "instagram") {
+    return (
+      <svg {...common}>
+        <rect x="3" y="3" width="18" height="18" rx="5" />
+        <circle cx="12" cy="12" r="4" />
+        <circle cx="17.2" cy="6.8" r="0.6" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (platform === "youtube") {
+    return (
+      <svg {...common}>
+        <rect x="2.5" y="5" width="19" height="14" rx="4" />
+        <path d="M10 9.5v5l4.5-2.5z" fill="currentColor" stroke="none" />
+      </svg>
+    );
+  }
+  if (platform === "telegram") {
+    return (
+      <svg {...common}>
+        <path d="M21 3L10.5 13.5" />
+        <path d="M21 3l-6.8 18-3.7-7.5L3 9.8z" />
+      </svg>
+    );
+  }
+  // TikTok: stylised musical note
+  return (
+    <svg {...common}>
+      <path d="M9 18.5a3.5 3.5 0 1 1-3.5-3.5" />
+      <path d="M9 18.5V5c.6 2.8 2.6 4.8 5.5 5.2" />
+      <path d="M14.5 5c.3 1.9 1.7 3.4 3.5 3.8" />
+    </svg>
+  );
+}
+
+function Logo({ onClick }: { onClick?: () => void }) {
+  const inner = (
+    <>
+      <span className="grad flex h-9 w-9 items-center justify-center rounded-xl text-white shadow-lg">
+        <Zap size={19} fill="currentColor" />
+      </span>
+      <span className="font-display text-lg font-extrabold tracking-tight">
+        Social<span className="grad-text">Boost</span>
+      </span>
+    </>
+  );
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} aria-label="SocialBoost — ke beranda" className="flex items-center gap-2.5">
+        {inner}
+      </button>
+    );
+  }
+  return <span className="flex items-center gap-2.5">{inner}</span>;
+}
+
+function ThemeToggle({ theme, onToggle }: { theme: string; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-label={theme === "dark" ? "Aktifkan mode terang" : "Aktifkan mode gelap"}
+      className="flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+    >
+      {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+    </button>
+  );
+}
+
+function ProgressBar({ pct, light = false }: { pct: number; light?: boolean }) {
+  return (
+    <div
+      className={`h-2.5 w-full overflow-hidden rounded-full ${light ? "bg-white/25" : "bg-[var(--soft)]"}`}
+      role="progressbar"
+      aria-valuenow={pct}
+      aria-valuemin={0}
+      aria-valuemax={100}
+    >
+      <div
+        className={`h-full rounded-full transition-all duration-500 ${light ? "bg-white" : "grad"}`}
+        style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
+      />
+    </div>
+  );
+}
+
+function StatusBadge({ status }: { status: string }) {
+  const map: Record<string, { label: string; cls: string }> = {
+    in_progress: { label: "Sedang dikerjakan", cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400" },
+    submitted: { label: "Pending", cls: "bg-violet-500/15 text-violet-600 dark:text-violet-400" },
+    approved: { label: "Approved", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },
+    completed: { label: "Completed", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },
+    rejected: { label: "Rejected", cls: "bg-rose-500/15 text-rose-600 dark:text-rose-400" },
+    pending: { label: "Pending", cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400" },
+    processing: { label: "Processing", cls: "bg-violet-500/15 text-violet-600 dark:text-violet-400" },
+    active: { label: "Aktif", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },
+    suspended: { label: "Dinonaktifkan", cls: "bg-rose-500/15 text-rose-600 dark:text-rose-400" },
+    open: { label: "Menunggu balasan", cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400" },
+    answered: { label: "Sudah dibalas", cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" },
+    closed: { label: "Ditutup", cls: "bg-zinc-500/15 text-zinc-500" },
+  };
+  const item = map[status] ?? { label: status, cls: "bg-zinc-500/15 text-zinc-500" };
+  return (
+    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-bold ${item.cls}`}>
+      {item.label}
+    </span>
+  );
+}
+
+interface Toast {
+  id: number;
+  message: string;
+  kind: "success" | "error";
+}
+
+interface Ctx {
+  state: State;
+  user: AppUser | null;
+  token: string;
+  go: (page: Page) => void;
+  toast: (message: string, kind?: "success" | "error") => void;
+  run: (
+    fn: () => Promise<{ success: boolean; message: string }>,
+  ) => Promise<{ success: boolean; message: string }>;
+  openTask: (task: Task) => void;
+  search: string;
+  setSearch: (value: string) => void;
+}
+
+function completionFor(state: State, taskId: number): Completion | undefined {
+  const rows = state.completions.filter((c) => c.taskId === taskId);
+  return rows.find((c) => c.status !== "rejected") ?? rows[0];
+}
+
+function TaskCard({ ctx, task }: { ctx: Ctx; task: Task }) {
+  const meta = platformMeta(task.platform);
+  const completion = ctx.user ? completionFor(ctx.state, task.id) : undefined;
+  const status = completion?.status;
+  return (
+    <article className="card fade-up flex flex-col gap-3 p-5 transition hover:-translate-y-0.5 hover:shadow-xl">
+      <div className="flex items-start justify-between gap-3">
+        <span
+          className="flex h-12 w-12 items-center justify-center rounded-2xl"
+          style={{ background: meta.soft, color: meta.color }}
+        >
+          <PlatformIcon platform={task.platform} size={24} />
+        </span>
+        <div className="flex flex-col items-end gap-1">
+          <span className="font-display text-lg font-extrabold text-[var(--accent)]">{fmtRp(task.reward)}</span>
+          {task.popular === 1 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--accent)]">
+              <Flame size={11} /> Populer
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="flex-1">
+        <p className="text-xs font-bold uppercase tracking-wide" style={{ color: meta.color }}>
+          {meta.label}
+        </p>
+        <h3 className="mt-1 font-display text-base font-bold leading-snug">{task.title}</h3>
+        <p className="mt-1 line-clamp-2 text-sm text-[var(--dim)]">{task.description}</p>
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--dim)]">
+          <Clock size={15} /> ±{task.estMinutes} menit
+        </span>
+        {status === "approved" ? (
+          <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 px-3.5 py-2 text-sm font-bold text-emerald-600">
+            <CircleCheck size={16} /> Approved
+          </span>
+        ) : status === "submitted" ? (
+          <button type="button" onClick={() => ctx.openTask(task)} className="btn-ghost !px-3.5 !py-2 text-sm">
+            Pending
+          </button>
+        ) : status === "in_progress" ? (
+          <button type="button" onClick={() => ctx.openTask(task)} className="btn-primary !px-3.5 !py-2 text-sm">
+            Lanjutkan
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => (ctx.user ? ctx.openTask(task) : ctx.go("register"))}
+            className="btn-primary !px-3.5 !py-2 text-sm"
+          >
+            Mulai Tugas
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function SectionTitle({
+  title,
+  action,
+}: {
+  title: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="mb-4 flex items-center justify-between gap-3">
+      <h2 className="font-display text-xl font-extrabold">{title}</h2>
+      {action}
+    </div>
+  );
+}
+
+function EmptyState({ icon, title, body, action }: { icon: ReactNode; title: string; body: string; action?: ReactNode }) {
+  return (
+    <div className="card flex flex-col items-center gap-2 px-6 py-12 text-center">
+      <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--soft)] text-[var(--accent)]">
+        {icon}
+      </span>
+      <h3 className="font-display text-lg font-bold">{title}</h3>
+      <p className="max-w-sm text-sm text-[var(--dim)]">{body}</p>
+      {action}
+    </div>
+  );
+}
+
+function TxRow({ tx }: { tx: Tx }) {
+  const positive = tx.amount >= 0;
+  const icon =
+    tx.type === "withdraw" ? (
+      <ArrowDownToLine size={18} />
+    ) : tx.type === "referral" ? (
+      <Gift size={18} />
+    ) : tx.type === "refund" ? (
+      <Wallet size={18} />
+    ) : (
+      <Coins size={18} />
+    );
+  return (
+    <div className="flex items-center gap-3 py-3">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--soft)] text-[var(--accent)]">
+        {icon}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-semibold">{tx.description}</p>
+        <p className="text-xs text-[var(--dim)]">{fmtDateTime(tx.createdAt)}</p>
+      </div>
+      <div className="flex flex-col items-end gap-1">
+        <span className={`font-display text-sm font-extrabold ${positive ? "text-emerald-500" : "text-rose-500"}`}>
+          {positive ? "+" : "−"}
+          {fmtRp(tx.amount)}
+        </span>
+        <StatusBadge status={tx.status} />
+      </div>
+    </div>
+  );
+}
+
+function faqs(minWithdraw: number, referralBonus: number) {
+  return [
+  {
+    q: "Bagaimana cara mendapatkan reward di SocialBoost?",
+    a: "Daftar akun, pilih tugas dari Instagram, TikTok, YouTube, atau Telegram, kerjakan sesuai instruksi, lalu kirim bukti (misalnya username kamu). Setelah admin menyetujui bukti, reward langsung masuk ke saldo dompet kamu.",
+  },
+  {
+    q: "Berapa minimal penarikan saldo?",
+    a: `Penarikan bisa diajukan mulai ${fmtRp(minWithdraw)} ke DANA, OVO, GoPay, atau transfer bank. Statusnya berjalan Pending → Processing → Completed, atau Rejected jika ditolak. Saldo ditahan saat pengajuan dan dikembalikan otomatis jika ditolak.`,
+  },
+  {
+    q: "Berapa lama proses penarikan?",
+    a: "Penarikan diproses manual oleh admin setelah pengajuan masuk. Kamu akan menerima notifikasi di aplikasi begitu penarikan berhasil atau ditolak.",
+  },
+  {
+    q: "Kenapa bukti tugas saya ditolak?",
+    a: "Biasanya karena username tidak ditemukan, tugas belum benar-benar dikerjakan, atau akun tujuan sudah di-unfollow/unsubscribe. Kamu bisa mengerjakan ulang tugas yang ditolak.",
+  },
+  {
+    q: "Bagaimana bonus referral bekerja?",
+    a: `Bagikan link atau kode referral kamu dari halaman Referral. Teman yang membuka link langsung masuk halaman registrasi dengan kode kamu terisi otomatis. Saat teman itu menyelesaikan tugas pertamanya yang disetujui admin (Approved), kamu menerima bonus ${fmtRp(referralBonus)} ke saldo. Bonus hanya cair sekali per teman agar tidak bisa disalahgunakan.`,
+  },
+  {
+    q: "Apa itu level dan XP?",
+    a: "Setiap tugas yang disetujui memberi XP. Makin banyak XP, makin tinggi level kamu — level ditampilkan sebagai badge di dashboard dan profil.",
+  },
+  {
+    q: "Apakah boleh unfollow setelah tugas selesai?",
+    a: "Tidak. Akun yang sudah di-follow, di-subscribe, atau grup yang sudah di-join harus dipertahankan minimal 7 hari. Melanggar aturan ini bisa membuat reward dibatalkan.",
+  },
+  ];
+}
+
+function LandingPage({ ctx, theme, onToggleTheme }: { ctx: Ctx; theme: string; onToggleTheme: () => void }) {
+  const tasks = ctx.state.tasks;
+  const popular = [...tasks].sort((a, b) => b.popular - a.popular || b.reward - a.reward).slice(0, 6);
+  const minReward = tasks.length ? Math.min(...tasks.map((t) => t.reward)) : 0;
+  return (
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/85 pt-safe backdrop-blur">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <Logo />
+          <nav className="hidden items-center gap-6 text-sm font-semibold text-[var(--dim)] md:flex" aria-label="Navigasi utama">
+            <button type="button" onClick={() => ctx.go("tasks")} className="hover:text-[var(--accent)]">Tugas</button>
+            <button type="button" onClick={() => ctx.go("faq")} className="hover:text-[var(--accent)]">FAQ</button>
+            <button type="button" onClick={() => ctx.go("support")} className="hover:text-[var(--accent)]">Support</button>
+          </nav>
+          <div className="flex items-center gap-2">
+            <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+            <button type="button" onClick={() => ctx.go("login")} className="btn-ghost hidden !py-2 sm:inline-flex">
+              Masuk
+            </button>
+            <button type="button" onClick={() => ctx.go("register")} className="btn-primary whitespace-nowrap !px-3.5 !py-2 sm:!px-5">
+              Daftar Gratis
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl px-4 sm:px-6">
+        <section className="grid items-center gap-10 py-12 lg:grid-cols-2 lg:py-20">
+          <div className="fade-up">
+            <span className="inline-flex items-center gap-2 rounded-full bg-[var(--soft)] px-3.5 py-1.5 text-sm font-bold text-[var(--accent)]">
+              <Sparkles size={15} /> Platform tugas media sosial
+            </span>
+            <h1 className="mt-5 font-display text-4xl font-extrabold leading-[1.12] sm:text-5xl">
+              Kerjakan tugas sosial media, <span className="grad-text">kumpulkan reward-nya.</span>
+            </h1>
+            <p className="mt-4 max-w-lg text-base leading-relaxed text-[var(--dim)] sm:text-lg">
+              Follow, like, subscribe, dan join grup dari empat platform favoritmu. Setiap tugas
+              selesai yang terverifikasi menambah saldo yang bisa kamu tarik ke e-wallet atau bank.
+            </p>
+            <div className="mt-7 flex flex-wrap gap-3">
+              <button type="button" onClick={() => ctx.go("register")} className="btn-primary !px-6 !py-3 text-base">
+                Mulai Earning <ArrowRight size={18} />
+              </button>
+              <button type="button" onClick={() => ctx.go("tasks")} className="btn-ghost !px-6 !py-3 text-base">
+                Lihat Daftar Tugas
+              </button>
+            </div>
+            <div className="mt-8 flex flex-wrap items-center gap-2">
+              {PLATFORMS.map((p) => (
+                <span
+                  key={p.id}
+                  className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-bold"
+                >
+                  <span style={{ color: p.color }}>
+                    <PlatformIcon platform={p.id} size={17} />
+                  </span>
+                  {p.label}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="card fade-up overflow-hidden !rounded-[28px] p-0">
+            <div className="grad p-6 text-white">
+              <p className="text-sm font-semibold text-white/85">Tugas populer saat ini</p>
+              <p className="mt-1 font-display text-2xl font-extrabold">
+                {tasks.length} tugas aktif
+                {minReward > 0 ? ` · mulai ${fmtRp(minReward)}` : ""}
+              </p>
+              <p className="mt-1 text-sm text-white/85">Reward masuk saldo setelah bukti disetujui admin.</p>
+            </div>
+            <div className="divide-y divide-[var(--border)] px-5">
+              {popular.slice(0, 4).map((task) => {
+                const meta = platformMeta(task.platform);
+                return (
+                  <div key={task.id} className="flex items-center gap-3 py-3.5">
+                    <span
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                      style={{ background: meta.soft, color: meta.color }}
+                    >
+                      <PlatformIcon platform={task.platform} size={20} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold">{task.title}</p>
+                      <p className="text-xs text-[var(--dim)]">
+                        {meta.label} · ±{task.estMinutes} menit
+                      </p>
+                    </div>
+                    <span className="font-display text-sm font-extrabold text-[var(--accent)]">{fmtRp(task.reward)}</span>
+                  </div>
+                );
+              })}
+              {tasks.length === 0 && (
+                <p className="py-6 text-center text-sm text-[var(--dim)]">Tugas baru sedang disiapkan admin.</p>
+              )}
+            </div>
+            <div className="px-5 pb-5">
+              <button type="button" onClick={() => ctx.go("register")} className="btn-primary w-full">
+                Daftar & Ambil Tugas
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section className="grid grid-cols-2 gap-3 pb-14 lg:grid-cols-4">
+          {[
+            { icon: <ListTodo size={20} />, value: `${tasks.length} tugas`, label: "Aktif saat ini" },
+            { icon: <Sparkles size={20} />, value: "4 platform", label: "IG · TikTok · YT · Telegram" },
+            { icon: <Coins size={20} />, value: minReward > 0 ? `Mulai ${fmtRp(minReward)}` : "Reward tunai", label: "Per tugas selesai" },
+            { icon: <Wallet size={20} />, value: `Mulai ${fmtRp(ctx.state.settings.minWithdraw)}`, label: "Minimal penarikan" },
+          ].map((s) => (
+            <div key={s.label} className="card p-5">
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--soft)] text-[var(--accent)]">
+                {s.icon}
+              </span>
+              <p className="mt-3 font-display text-lg font-extrabold">{s.value}</p>
+              <p className="text-sm text-[var(--dim)]">{s.label}</p>
+            </div>
+          ))}
+        </section>
+
+        <section className="pb-14">
+          <SectionTitle title="Cara kerjanya" />
+          <div className="grid gap-4 md:grid-cols-3">
+            {[
+              {
+                step: "1",
+                icon: <User size={22} />,
+                title: "Buat akun gratis",
+                body: "Daftar dengan nama, email, dan kata sandi. Punya kode referral teman? Masukkan saat mendaftar.",
+              },
+              {
+                step: "2",
+                icon: <Target size={22} />,
+                title: "Kerjakan tugas",
+                body: "Pilih tugas Instagram, TikTok, YouTube, atau Telegram, kerjakan sesuai instruksi, lalu kirim bukti username kamu.",
+              },
+              {
+                step: "3",
+                icon: <Wallet size={22} />,
+                title: "Tarik reward",
+                body: `Setelah admin menyetujui, reward masuk saldo. Tarik mulai ${fmtRp(ctx.state.settings.minWithdraw)} ke DANA, OVO, GoPay, atau bank.`,
+              },
+            ].map((s) => (
+              <div key={s.step} className="card relative overflow-hidden p-6">
+                <span className="absolute -right-2 -top-4 font-display text-7xl font-extrabold text-[var(--soft)]">
+                  {s.step}
+                </span>
+                <span className="grad relative flex h-12 w-12 items-center justify-center rounded-2xl text-white">
+                  {s.icon}
+                </span>
+                <h3 className="relative mt-4 font-display text-lg font-bold">{s.title}</h3>
+                <p className="relative mt-1.5 text-sm leading-relaxed text-[var(--dim)]">{s.body}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="pb-14">
+          <SectionTitle
+            title="Empat platform, satu dompet"
+            action={
+              <button type="button" onClick={() => ctx.go("tasks")} className="text-sm font-bold text-[var(--accent)]">
+                Semua tugas →
+              </button>
+            }
+          />
+          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            {PLATFORMS.map((p) => {
+              const list = tasks.filter((t) => t.platform === p.id);
+              const max = list.length ? Math.max(...list.map((t) => t.reward)) : 0;
+              return (
+                <div key={p.id} className="card p-5">
+                  <span
+                    className="flex h-12 w-12 items-center justify-center rounded-2xl"
+                    style={{ background: p.soft, color: p.color }}
+                  >
+                    <PlatformIcon platform={p.id} size={24} />
+                  </span>
+                  <h3 className="mt-3 font-display text-base font-bold">{p.label}</h3>
+                  <p className="text-sm text-[var(--dim)]">
+                    {list.length} tugas{max > 0 ? ` · s.d. ${fmtRp(max)}` : ""}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {popular.length > 0 && (
+          <section className="pb-14">
+            <SectionTitle title="Tugas populer" />
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {popular.map((task) => (
+                <TaskCard key={task.id} ctx={ctx} task={task} />
+              ))}
+            </div>
+          </section>
+        )}
+
+        <section className="grad mb-14 rounded-[28px] p-8 text-center text-white sm:p-12">
+          <h2 className="font-display text-3xl font-extrabold">Siap mengubah scroll jadi saldo?</h2>
+          <p className="mx-auto mt-2 max-w-md text-white/85">
+            Buat akun gratis dan ambil tugas pertamamu hari ini.
+          </p>
+          <button
+            type="button"
+            onClick={() => ctx.go("register")}
+            className="mt-6 inline-flex items-center gap-2 rounded-2xl bg-white px-7 py-3.5 font-display text-base font-extrabold text-[#c2187a] shadow-xl transition hover:-translate-y-0.5"
+          >
+            Daftar Sekarang <ArrowRight size={18} />
+          </button>
+        </section>
+      </main>
+
+      <footer className="border-t border-[var(--border)] pb-safe">
+        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 py-8 sm:flex-row sm:px-6">
+          <Logo />
+          <nav className="flex gap-5 text-sm font-semibold text-[var(--dim)]" aria-label="Navigasi footer">
+            <button type="button" onClick={() => ctx.go("tasks")} className="hover:text-[var(--accent)]">Tugas</button>
+            <button type="button" onClick={() => ctx.go("faq")} className="hover:text-[var(--accent)]">FAQ</button>
+            <button type="button" onClick={() => ctx.go("support")} className="hover:text-[var(--accent)]">Support</button>
+            <button type="button" onClick={() => ctx.go("login")} className="hover:text-[var(--accent)]">Masuk</button>
+          </nav>
+          <p className="text-sm text-[var(--dim)]">© {new Date().getFullYear()} SocialBoost</p>
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+function AuthPage({
+  ctx,
+  mode,
+  onAuthed,
+  theme,
+  onToggleTheme,
+  initialReferral = "",
+}: {
+  ctx: Ctx;
+  mode: "login" | "register";
+  onAuthed: (token: string) => void;
+  theme: string;
+  onToggleTheme: () => void;
+  initialReferral?: string;
+}) {
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [referralCode, setReferralCode] = useState(initialReferral);
+  const [showPassword, setShowPassword] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (mode === "register" && name.trim().length < 2) return setError("Nama minimal 2 karakter.");
+    if (!/^\S+@\S+\.\S+$/.test(email.trim())) return setError("Format email tidak valid.");
+    if (password.length < 8) return setError("Kata sandi minimal 8 karakter.");
+    if (mode === "register" && (!/[a-zA-Z]/.test(password) || !/[0-9]/.test(password))) {
+      return setError("Kata sandi harus mengandung huruf dan angka.");
+    }
+    setBusy(true);
+    try {
+      const result =
+        mode === "register"
+          ? await api.register({ name: name.trim(), email: email.trim(), password, referralCode: referralCode.trim() })
+          : await api.login({ email: email.trim(), password });
+      if (!result.success) {
+        setError(result.message);
+        return;
+      }
+      ctx.toast(result.message);
+      onAuthed(result.token);
+    } catch {
+      setError("Terjadi gangguan. Coba lagi sebentar.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col">
+      <header className="flex items-center justify-between px-4 py-4 pt-safe sm:px-6">
+        <Logo onClick={() => ctx.go("landing")} />
+        <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+      </header>
+      <main className="flex flex-1 items-start justify-center px-4 pb-16 pt-6 sm:items-center">
+        <div className="card fade-up w-full max-w-md p-7 sm:p-9">
+          <span className="grad flex h-14 w-14 items-center justify-center rounded-2xl text-white shadow-lg">
+            <Zap size={26} fill="currentColor" />
+          </span>
+          <h1 className="mt-5 font-display text-3xl font-extrabold">
+            {mode === "register" ? "Buat akun SocialBoost" : "Selamat datang kembali"}
+          </h1>
+          <p className="mt-1.5 text-sm text-[var(--dim)]">
+            {mode === "register"
+              ? "Daftar gratis, kerjakan tugas, kumpulkan reward."
+              : "Masuk untuk melanjutkan tugas dan mengecek saldo kamu."}
+          </p>
+          <form onSubmit={submit} className="mt-7 flex flex-col gap-4">
+            {mode === "register" && (
+              <div>
+                <label htmlFor="auth-name" className="mb-1.5 block text-sm font-bold">Nama lengkap</label>
+                <div className="relative">
+                  <User size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
+                  <input
+                    id="auth-name"
+                    className="input !pl-10"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Nama kamu"
+                    {...FIELDS.register.name}
+                    autoComplete="name"
+                  />
+                </div>
+              </div>
+            )}
+            <div>
+              <label htmlFor="auth-email" className="mb-1.5 block text-sm font-bold">Email</label>
+              <div className="relative">
+                <Mail size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
+                <input
+                  id="auth-email"
+                  type="email"
+                  className="input !pl-10"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="nama@email.com"
+                  {...FIELDS.register.email}
+                  autoComplete="email"
+                />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="auth-password" className="mb-1.5 block text-sm font-bold">Kata sandi</label>
+              <div className="relative">
+                <Lock size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
+                <input
+                  id="auth-password"
+                  type={showPassword ? "text" : "password"}
+                  className="input !pl-10 !pr-11"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={mode === "register" ? "Min. 8 karakter, huruf + angka" : "Kata sandi kamu"}
+                  {...FIELDS.register.password}
+                  autoComplete={mode === "register" ? "new-password" : "current-password"}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
+                  className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-[var(--dim)] hover:text-[var(--accent)]"
+                >
+                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+            </div>
+            {mode === "register" && (
+              <div>
+                <label htmlFor="auth-referral" className="mb-1.5 block text-sm font-bold">
+                  Kode referral <span className="font-semibold text-[var(--dim)]">(opsional)</span>
+                </label>
+                <input
+                  id="auth-referral"
+                  className="input uppercase"
+                  value={referralCode}
+                  onChange={(e) => setReferralCode(e.target.value)}
+                  placeholder="Contoh: ADI1234"
+                  {...FIELDS.register.referralCode}
+                />
+                {initialReferral && referralCode === initialReferral && (
+                  <p className="mt-1.5 text-xs font-semibold text-[var(--accent)]">
+                    Kode referral dari link undangan sudah terisi otomatis.
+                  </p>
+                )}
+              </div>
+            )}
+            {error && (
+              <p role="alert" className="rounded-xl bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-600 dark:text-rose-400">
+                {error}
+              </p>
+            )}
+            <button type="submit" disabled={busy} className="btn-primary w-full !py-3.5 text-base">
+              {busy ? "Memproses…" : mode === "register" ? "Daftar Sekarang" : "Masuk"}
+            </button>
+          </form>
+          <p className="mt-6 text-center text-sm text-[var(--dim)]">
+            {mode === "register" ? "Sudah punya akun? " : "Belum punya akun? "}
+            <button
+              type="button"
+              onClick={() => ctx.go(mode === "register" ? "login" : "register")}
+              className="font-bold text-[var(--accent)] hover:underline"
+            >
+              {mode === "register" ? "Masuk di sini" : "Daftar gratis"}
+            </button>
+          </p>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function DashboardPage({ ctx }: { ctx: Ctx }) {
+  const user = ctx.user as AppUser;
+  const lvl = levelOf(user.xp);
+  const approved = ctx.state.completions.filter((c) => c.status === "approved");
+  const pending = ctx.state.completions.filter((c) => c.status === "submitted");
+  const today = new Date();
+  const approvedToday = approved.filter((c) => {
+    if (!c.reviewedAt) return false;
+    const d = new Date(c.reviewedAt);
+    return d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+  }).length;
+  const dailyTarget = 5;
+  const popular = [...ctx.state.tasks]
+    .sort((a, b) => b.popular - a.popular || b.reward - a.reward)
+    .slice(0, 4);
+
+  const link = referralLink(ctx.state.settings.publicBaseUrl, user.referralCode);
+
+  async function copyCode() {
+    try {
+      await navigator.clipboard.writeText(link || user.referralCode);
+      ctx.toast(link ? "Link referral disalin." : "Kode referral disalin.");
+    } catch {
+      ctx.toast(link ? `Link referral kamu: ${link}` : `Kode referral kamu: ${user.referralCode}`);
+    }
+  }
+
+  return (
+    <div className="fade-up">
+      <div className="mb-6">
+        <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Halo, {user.name.split(" ")[0]} 👋</h1>
+        <p className="mt-1 text-sm text-[var(--dim)]">Ini ringkasan reward dan progres kamu hari ini.</p>
+      </div>
+
+      <section className="grad relative overflow-hidden rounded-[28px] p-6 text-white shadow-xl sm:p-8">
+        <div className="absolute -right-10 -top-10 h-44 w-44 rounded-full bg-white/10" aria-hidden />
+        <div className="absolute -bottom-16 right-24 h-36 w-36 rounded-full bg-white/10" aria-hidden />
+        <div className="relative flex flex-wrap items-start justify-between gap-5">
+          <div>
+            <p className="text-sm font-semibold text-white/85">Saldo kamu</p>
+            <p className="mt-1 font-display text-4xl font-extrabold sm:text-5xl">{fmtRp(user.balance)}</p>
+            <p className="mt-2 text-sm text-white/85">
+              Total reward terkumpul <strong className="text-white">{fmtRp(user.totalEarned)}</strong>
+            </p>
+            <div className="mt-5 flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={() => ctx.go("withdraw")}
+                className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-extrabold text-[#c2187a] transition hover:-translate-y-0.5"
+              >
+                <ArrowDownToLine size={16} /> Tarik Saldo
+              </button>
+              <button
+                type="button"
+                onClick={() => ctx.go("tasks")}
+                className="inline-flex items-center gap-2 rounded-xl border border-white/50 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-white/10"
+              >
+                <ListTodo size={16} /> Ambil Tugas
+              </button>
+            </div>
+          </div>
+          <div className="min-w-[200px] flex-1 sm:max-w-[260px]">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-3 py-1 text-sm font-extrabold">
+                <Trophy size={15} /> Level {lvl.level}
+              </span>
+              <span className="text-xs font-semibold text-white/85">
+                {lvl.into}/{lvl.span} XP
+              </span>
+            </div>
+            <div className="mt-2.5">
+              <ProgressBar pct={lvl.pct} light />
+            </div>
+            <p className="mt-4 text-sm font-semibold text-white/85">
+              Progress harian: {Math.min(approvedToday, dailyTarget)}/{dailyTarget} tugas
+            </p>
+            <div className="mt-2">
+              <ProgressBar pct={(Math.min(approvedToday, dailyTarget) / dailyTarget) * 100} light />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[
+          { icon: <Coins size={19} />, value: fmtRp(user.totalEarned), label: "Total reward" },
+          { icon: <ClipboardCheck size={19} />, value: `${approved.length} tugas`, label: "Tugas selesai" },
+          { icon: <Clock size={19} />, value: `${pending.length} tugas`, label: "Menunggu tinjauan" },
+          { icon: <Users size={19} />, value: `${ctx.state.referrals.length} teman`, label: "Referral bergabung" },
+        ].map((s) => (
+          <div key={s.label} className="card p-4 sm:p-5">
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--soft)] text-[var(--accent)]">
+              {s.icon}
+            </span>
+            <p className="mt-3 font-display text-lg font-extrabold">{s.value}</p>
+            <p className="text-sm text-[var(--dim)]">{s.label}</p>
+          </div>
+        ))}
+      </section>
+
+      <section className="mt-9">
+        <SectionTitle
+          title="Tugas populer"
+          action={
+            <button type="button" onClick={() => ctx.go("tasks")} className="text-sm font-bold text-[var(--accent)]">
+              Lihat semua →
+            </button>
+          }
+        />
+        {popular.length ? (
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {popular.map((task) => (
+              <TaskCard key={task.id} ctx={ctx} task={task} />
+            ))}
+          </div>
+        ) : (
+          <EmptyState
+            icon={<ListTodo size={24} />}
+            title="Belum ada tugas aktif"
+            body="Admin sedang menyiapkan tugas baru. Cek lagi nanti ya."
+          />
+        )}
+      </section>
+
+      <div className="mt-9 grid gap-4 lg:grid-cols-2">
+        <section className="card p-6">
+          <div className="flex items-center gap-3">
+            <span className="grad flex h-11 w-11 items-center justify-center rounded-2xl text-white">
+              <Gift size={20} />
+            </span>
+            <div>
+              <h2 className="font-display text-lg font-extrabold">Ajak teman, dapat bonus</h2>
+              <p className="text-sm text-[var(--dim)]">Bonus {fmtRp(ctx.state.settings.referralBonus)} saat temanmu menyelesaikan tugas pertama.</p>
+            </div>
+          </div>
+          <div className="mt-5 flex items-center gap-2">
+            <code className="flex-1 rounded-xl border border-dashed border-[var(--accent)] bg-[var(--soft)] px-4 py-3 text-center font-display text-lg font-extrabold tracking-widest text-[var(--accent)]">
+              {user.referralCode}
+            </code>
+            <button type="button" onClick={copyCode} className="btn-primary !px-4 !py-3" aria-label={link ? "Salin link referral" : "Salin kode referral"}>
+              <Copy size={17} /> {link ? "Salin Link" : "Salin"}
+            </button>
+          </div>
+          <button type="button" onClick={() => ctx.go("referral")} className="mt-4 text-sm font-bold text-[var(--accent)]">
+            Lihat halaman referral →
+          </button>
+        </section>
+
+        <section className="card p-6">
+          <SectionTitle title="Aktivitas terbaru" />
+          {ctx.state.notifications.length ? (
+            <ul className="flex flex-col gap-1">
+              {ctx.state.notifications.slice(0, 5).map((n) => (
+                <li key={n.id} className="flex gap-3 rounded-xl px-2 py-2">
+                  <span
+                    className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${n.isRead ? "bg-[var(--border)]" : "grad pulse-dot"}`}
+                    aria-hidden
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold">{n.title}</p>
+                    <p className="text-sm text-[var(--dim)]">{n.body}</p>
+                    <p className="text-xs text-[var(--dim)]">{fmtDateTime(n.createdAt)}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-[var(--dim)]">Belum ada aktivitas. Mulai tugas pertamamu!</p>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function TasksPage({ ctx }: { ctx: Ctx }) {
+  const [platform, setPlatform] = useState<string>("all");
+  const [sort, setSort] = useState<string>("popular");
+  const query = ctx.search.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    let list = ctx.state.tasks.filter(
+      (t) =>
+        (platform === "all" || t.platform === platform) &&
+        (!query ||
+          t.title.toLowerCase().includes(query) ||
+          t.description.toLowerCase().includes(query) ||
+          platformMeta(t.platform).label.toLowerCase().includes(query)),
+    );
+    if (sort === "reward") list = [...list].sort((a, b) => b.reward - a.reward);
+    else if (sort === "fastest") list = [...list].sort((a, b) => a.estMinutes - b.estMinutes);
+    else list = [...list].sort((a, b) => b.popular - a.popular || b.reward - a.reward);
+    return list;
+  }, [ctx.state.tasks, platform, query, sort]);
+
+  return (
+    <div className="fade-up">
+      <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Daftar Tugas</h1>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {filtered.length} tugas tersedia. Reward masuk setelah bukti disetujui admin.
+      </p>
+
+      {!ctx.user && (
+        <div className="card mt-5 flex flex-wrap items-center justify-between gap-3 p-5">
+          <p className="text-sm font-semibold">Masuk atau daftar dulu untuk mulai mengerjakan tugas.</p>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => ctx.go("login")} className="btn-ghost !py-2">Masuk</button>
+            <button type="button" onClick={() => ctx.go("register")} className="btn-primary !py-2">Daftar Gratis</button>
+          </div>
+        </div>
+      )}
+
+      <div className="mt-6 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setPlatform("all")}
+          className={`chip ${platform === "all" ? "chip-active" : ""}`}
+          aria-pressed={platform === "all"}
+        >
+          Semua
+        </button>
+        {PLATFORMS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            onClick={() => setPlatform(p.id)}
+            className={`chip ${platform === p.id ? "chip-active" : ""}`}
+            aria-pressed={platform === p.id}
+          >
+            <PlatformIcon platform={p.id} size={15} /> {p.label}
+          </button>
+        ))}
+        <label className="ml-auto flex items-center gap-2 text-sm font-semibold text-[var(--dim)]">
+          Urutkan
+          <select
+            aria-label="Urutkan tugas"
+            value={sort}
+            onChange={(e) => setSort(e.target.value)}
+            className="input !w-auto !py-2 text-sm"
+          >
+            <option value="popular">Paling populer</option>
+            <option value="reward">Reward terbesar</option>
+            <option value="fastest">Paling cepat</option>
+          </select>
+        </label>
+      </div>
+
+      {filtered.length ? (
+        <div className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {filtered.map((task) => (
+            <TaskCard key={task.id} ctx={ctx} task={task} />
+          ))}
+        </div>
+      ) : (
+        <div className="mt-5">
+          <EmptyState
+            icon={<Search size={24} />}
+            title="Tidak ada tugas yang cocok"
+            body="Coba kata kunci atau platform lain."
+            action={
+              <button
+                type="button"
+                className="btn-ghost mt-3"
+                onClick={() => {
+                  setPlatform("all");
+                  ctx.setSearch("");
+                }}
+              >
+                Reset filter
+              </button>
+            }
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MyTasksPage({ ctx }: { ctx: Ctx }) {
+  const [filter, setFilter] = useState<string>("all");
+  const taskById = new Map(ctx.state.tasks.map((t) => [t.id, t]));
+  // Include tasks that may have been deactivated via admin allTasks when available.
+  for (const t of ctx.state.admin?.allTasks ?? []) taskById.set(t.id, t);
+  const rows = ctx.state.completions.filter((c) => filter === "all" || c.status === filter);
+  const filters = [
+    { id: "all", label: "Semua" },
+    { id: "in_progress", label: "Dikerjakan" },
+    { id: "submitted", label: "Pending" },
+    { id: "approved", label: "Approved" },
+    { id: "rejected", label: "Rejected" },
+  ];
+
+  return (
+    <div className="fade-up">
+      <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Tugas Saya</h1>
+      <p className="mt-1 text-sm text-[var(--dim)]">Riwayat tugas kamu: Pending menunggu tinjauan, Approved reward sudah masuk, Rejected bisa dikerjakan ulang.</p>
+      <div className="mt-6 flex flex-wrap gap-2">
+        {filters.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            onClick={() => setFilter(f.id)}
+            className={`chip ${filter === f.id ? "chip-active" : ""}`}
+            aria-pressed={filter === f.id}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+      {rows.length ? (
+        <div className="mt-5 flex flex-col gap-3">
+          {rows.map((c) => {
+            const task = taskById.get(c.taskId);
+            const meta = platformMeta(task?.platform ?? "instagram");
+            return (
+              <article key={c.id} className="card flex flex-wrap items-center gap-4 p-5">
+                <span
+                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl"
+                  style={{ background: meta.soft, color: meta.color }}
+                >
+                  <PlatformIcon platform={task?.platform ?? "instagram"} size={24} />
+                </span>
+                <div className="min-w-[180px] flex-1">
+                  <h3 className="font-display font-bold">{task?.title ?? "Tugas"}</h3>
+                  <p className="text-sm text-[var(--dim)]">
+                    {meta.label} · dimulai {fmtDate(c.createdAt)}
+                    {c.submittedAt ? ` · bukti dikirim ${fmtDateTime(c.submittedAt)}` : ""}
+                    {c.reviewedAt ? ` · ditinjau ${fmtDateTime(c.reviewedAt)}` : ""}
+                    {c.proof ? ` · bukti: ${c.proof}` : ""}
+                  </p>
+                </div>
+                <span className="font-display font-extrabold text-[var(--accent)]">{fmtRp(c.reward)}</span>
+                <StatusBadge status={c.status} />
+                {task && c.status === "in_progress" && (
+                  <button type="button" onClick={() => ctx.openTask(task)} className="btn-primary !px-4 !py-2 text-sm">
+                    Kirim Bukti
+                  </button>
+                )}
+                {task && c.status === "rejected" && (
+                  <button type="button" onClick={() => ctx.openTask(task)} className="btn-ghost !px-4 !py-2 text-sm">
+                    Kerjakan Ulang
+                  </button>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="mt-5">
+          <EmptyState
+            icon={<ClipboardCheck size={24} />}
+            title="Belum ada tugas di sini"
+            body="Ambil tugas pertamamu dari daftar tugas dan mulai kumpulkan reward."
+            action={
+              <button type="button" onClick={() => ctx.go("tasks")} className="btn-primary mt-3">
+                Lihat Daftar Tugas
+              </button>
+            }
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WalletPage({ ctx }: { ctx: Ctx }) {
+  const user = ctx.user as AppUser;
+  const pendingWithdraw = ctx.state.withdrawals
+    .filter((w) => w.status === "pending" || w.status === "processing")
+    .reduce((sum, w) => sum + w.amount, 0);
+  const pendingReward = ctx.state.completions
+    .filter((c) => c.status === "submitted")
+    .reduce((sum, c) => sum + c.reward, 0);
+  return (
+    <div className="fade-up">
+      <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Wallet</h1>
+      <p className="mt-1 text-sm text-[var(--dim)]">Saldo dan riwayat reward kamu dalam satu tempat.</p>
+
+      <section className="grad relative mt-6 overflow-hidden rounded-[28px] p-6 text-white shadow-xl sm:p-8">
+        <div className="absolute -right-10 -top-10 h-44 w-44 rounded-full bg-white/10" aria-hidden />
+        <div className="relative">
+          <p className="text-sm font-semibold text-white/85">Saldo tersedia</p>
+          <p className="mt-1 font-display text-4xl font-extrabold sm:text-5xl">{fmtRp(user.balance)}</p>
+          <div className="mt-6 flex flex-wrap gap-2.5">
+            <button
+              type="button"
+              onClick={() => ctx.go("withdraw")}
+              className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-extrabold text-[#c2187a] transition hover:-translate-y-0.5"
+            >
+              <ArrowDownToLine size={16} /> Tarik Saldo
+            </button>
+            <button
+              type="button"
+              onClick={() => ctx.go("transactions")}
+              className="inline-flex items-center gap-2 rounded-xl border border-white/50 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-white/10"
+            >
+              <ReceiptText size={16} /> Riwayat Transaksi
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {[
+          { icon: <TrendingUp size={19} />, value: fmtRp(user.totalEarned), label: "Total pendapatan" },
+          { icon: <Clock size={19} />, value: fmtRp(pendingReward), label: "Reward tertunda (Pending)" },
+          { icon: <ArrowDownToLine size={19} />, value: fmtRp(pendingWithdraw), label: "Penarikan Pending/Processing" },
+        ].map((s) => (
+          <div key={s.label} className="card p-5">
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--soft)] text-[var(--accent)]">
+              {s.icon}
+            </span>
+            <p className="mt-3 font-display text-lg font-extrabold">{s.value}</p>
+            <p className="text-sm text-[var(--dim)]">{s.label}</p>
+          </div>
+        ))}
+      </section>
+
+      <section className="card mt-6 p-6">
+        <SectionTitle
+          title="Transaksi terakhir"
+          action={
+            <button type="button" onClick={() => ctx.go("transactions")} className="text-sm font-bold text-[var(--accent)]">
+              Lihat semua →
+            </button>
+          }
+        />
+        {ctx.state.transactions.length ? (
+          <div className="divide-y divide-[var(--border)]">
+            {ctx.state.transactions.slice(0, 6).map((tx) => (
+              <TxRow key={tx.id} tx={tx} />
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">Belum ada transaksi. Selesaikan tugas pertamamu untuk mulai.</p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+const WITHDRAW_METHODS = [
+  { id: "dana", label: "DANA", hint: "Nomor HP terdaftar DANA", icon: <Smartphone size={20} /> },
+  { id: "ovo", label: "OVO", hint: "Nomor HP terdaftar OVO", icon: <Smartphone size={20} /> },
+  { id: "gopay", label: "GoPay", hint: "Nomor HP terdaftar GoPay", icon: <Smartphone size={20} /> },
+  { id: "bank", label: "Transfer Bank", hint: "Nomor rekening + nama bank", icon: <Landmark size={20} /> },
+] as const;
+
+function WithdrawPage({ ctx }: { ctx: Ctx }) {
+  const user = ctx.user as AppUser;
+  const [amount, setAmount] = useState("");
+  const [method, setMethod] = useState<(typeof WITHDRAW_METHODS)[number]["id"]>("dana");
+  const [accountName, setAccountName] = useState("");
+  const [accountNumber, setAccountNumber] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const amountNum = Number(amount.replace(/[^0-9]/g, "")) || 0;
+  const minWithdraw = ctx.state.settings.minWithdraw;
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (amountNum < minWithdraw) return setError(`Penarikan minimal ${fmtRp(minWithdraw)}.`);
+    if (amountNum > user.balance) return setError("Saldo tidak cukup untuk penarikan ini.");
+    if (accountName.trim().length < 2) return setError("Nama pemilik akun wajib diisi.");
+    if (accountNumber.trim().length < 5) return setError("Nomor akun minimal 5 karakter.");
+    setBusy(true);
+    const result = await ctx.run(() =>
+      api.requestWithdraw({
+        token: ctx.token,
+        amount: amountNum,
+        method,
+        accountName: accountName.trim(),
+        accountNumber: accountNumber.trim(),
+      }),
+    );
+    setBusy(false);
+    if (result.success) {
+      setAmount("");
+      setAccountNumber("");
+    } else {
+      setError(result.message);
+    }
+  }
+
+  return (
+    <div className="fade-up">
+      <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Withdraw</h1>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Tarik saldo ke e-wallet atau bank. Minimal {fmtRp(minWithdraw)}, diproses manual oleh admin (Pending → Processing → Completed).
+      </p>
+
+      <div className="mt-6 grid gap-5 lg:grid-cols-[1fr_380px]">
+        <form onSubmit={submit} className="card p-6 sm:p-7">
+          <div className="flex items-center justify-between rounded-2xl bg-[var(--soft)] px-5 py-4">
+            <span className="text-sm font-bold">Saldo tersedia</span>
+            <span className="font-display text-xl font-extrabold text-[var(--accent)]">{fmtRp(user.balance)}</span>
+          </div>
+
+          <label htmlFor="wd-amount" className="mb-1.5 mt-6 block text-sm font-bold">
+            Jumlah penarikan (Rp)
+          </label>
+          <input
+            id="wd-amount"
+            inputMode="numeric"
+            className="input font-display text-lg font-bold"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value.replace(/[^0-9]/g, ""))}
+            placeholder="Contoh: 25000"
+            {...FIELDS.requestWithdraw.amount} type="text"
+          />
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            {[minWithdraw, minWithdraw * 2, 50000, 100000].filter((v, i, a) => a.indexOf(v) === i).map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setAmount(String(v))}
+                className={`chip ${amountNum === v ? "chip-active" : ""}`}
+                aria-pressed={amountNum === v}
+              >
+                {fmtRp(v)}
+              </button>
+            ))}
+            <button type="button" onClick={() => setAmount(String(user.balance))} className="chip">
+              Semua saldo
+            </button>
+          </div>
+
+          <p className="mb-2 mt-6 text-sm font-bold">Metode penarikan</p>
+          <div className="grid grid-cols-2 gap-2.5" role="radiogroup" aria-label="Metode penarikan">
+            {WITHDRAW_METHODS.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                role="radio"
+                aria-checked={method === m.id}
+                onClick={() => setMethod(m.id)}
+                className={`flex items-center gap-3 rounded-2xl border-2 p-4 text-left transition ${
+                  method === m.id
+                    ? "border-[var(--accent)] bg-[var(--soft)]"
+                    : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)]"
+                }`}
+              >
+                <span className="text-[var(--accent)]">{m.icon}</span>
+                <span>
+                  <span className="block font-display text-sm font-extrabold">{m.label}</span>
+                  <span className="block text-xs text-[var(--dim)]">{m.hint}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <label htmlFor="wd-name" className="mb-1.5 mt-6 block text-sm font-bold">
+            Nama pemilik akun
+          </label>
+          <input
+            id="wd-name"
+            className="input"
+            value={accountName}
+            onChange={(e) => setAccountName(e.target.value)}
+            placeholder="Sesuai nama di e-wallet / bank"
+            {...FIELDS.requestWithdraw.accountName}
+          />
+          <label htmlFor="wd-number" className="mb-1.5 mt-4 block text-sm font-bold">
+            {method === "bank" ? "Nomor rekening (tulis nama bank juga)" : "Nomor HP tujuan"}
+          </label>
+          <input
+            id="wd-number"
+            className="input"
+            value={accountNumber}
+            onChange={(e) => setAccountNumber(e.target.value)}
+            placeholder={method === "bank" ? "Contoh: BCA 1234567890" : "Contoh: 081234567890"}
+            {...FIELDS.requestWithdraw.accountNumber}
+          />
+
+          {error && (
+            <p role="alert" className="mt-4 rounded-xl bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-600 dark:text-rose-400">
+              {error}
+            </p>
+          )}
+          <button type="submit" disabled={busy} className="btn-primary mt-6 w-full !py-3.5 text-base">
+            {busy ? "Mengajukan…" : "Ajukan Penarikan"}
+          </button>
+          <p className="mt-3 text-center text-xs text-[var(--dim)]">
+            Saldo ditahan saat pengajuan dan kembali otomatis jika ditolak admin.
+          </p>
+        </form>
+
+        <section className="card h-fit p-6">
+          <SectionTitle title="Riwayat penarikan" />
+          {ctx.state.withdrawals.length ? (
+            <ul className="flex flex-col gap-3">
+              {ctx.state.withdrawals.map((w) => (
+                <li key={w.id} className="rounded-2xl border border-[var(--border)] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-display font-extrabold">{fmtRp(w.amount)}</span>
+                    <StatusBadge status={w.status} />
+                  </div>
+                  <p className="mt-1 text-sm text-[var(--dim)]">
+                    {w.method.toUpperCase()} · {w.accountNumber}
+                  </p>
+                  <p className="text-xs text-[var(--dim)]">
+                    a.n. {w.accountName} · {fmtDateTime(w.createdAt)}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-[var(--dim)]">Belum ada penarikan. Kumpulkan saldo sampai {fmtRp(minWithdraw)} untuk penarikan pertama.</p>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function ReferralPage({ ctx }: { ctx: Ctx }) {
+  const user = ctx.user as AppUser;
+  const bonusTotal = ctx.state.transactions
+    .filter((t) => t.type === "referral")
+    .reduce((sum, t) => sum + t.amount, 0);
+  const [copied, setCopied] = useState(false);
+
+  async function copyCode() {
+    try {
+      await navigator.clipboard.writeText(user.referralCode);
+      setCopied(true);
+      ctx.toast("Kode referral disalin.");
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      ctx.toast(`Kode referral kamu: ${user.referralCode}`);
+    }
+  }
+
+  const link = referralLink(ctx.state.settings.publicBaseUrl, user.referralCode);
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(link);
+      ctx.toast("Link referral disalin.");
+    } catch {
+      ctx.toast(`Link referral kamu: ${link}`);
+    }
+  }
+
+  async function copyInvite() {
+    const text = link
+      ? `Gabung SocialBoost dan kerjakan tugas Instagram, TikTok, YouTube, dan Telegram untuk dapat reward. Daftar lewat link saya: ${link}`
+      : `Gabung SocialBoost dan kerjakan tugas Instagram, TikTok, YouTube, dan Telegram untuk dapat reward. Daftar pakai kode referral saya: ${user.referralCode}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      ctx.toast("Teks undangan referral disalin.");
+    } catch {
+      ctx.toast(text);
+    }
+  }
+
+  return (
+    <div className="fade-up">
+      <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Referral</h1>
+      <p className="mt-1 text-sm text-[var(--dim)]">Ajak teman bergabung dan dapatkan bonus untuk setiap teman aktif.</p>
+
+      <section className="grad mt-6 rounded-[28px] p-6 text-white shadow-xl sm:p-8">
+        <p className="text-sm font-semibold text-white/85">Kode referral kamu</p>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <code className="rounded-2xl border border-dashed border-white/60 bg-white/15 px-6 py-3.5 font-display text-2xl font-extrabold tracking-[0.2em]">
+            {user.referralCode}
+          </code>
+          <button
+            type="button"
+            onClick={copyCode}
+            className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3 text-sm font-extrabold text-[#c2187a] transition hover:-translate-y-0.5"
+          >
+            {copied ? <Check size={16} /> : <Copy size={16} />} {copied ? "Tersalin" : "Salin Kode"}
+          </button>
+          <button
+            type="button"
+            onClick={copyInvite}
+            className="inline-flex items-center gap-2 rounded-xl border border-white/60 px-5 py-3 text-sm font-extrabold text-white transition hover:bg-white/10"
+          >
+            <Users size={16} /> Salin Teks Undangan
+          </button>
+        </div>
+        {link ? (
+          <div className="mt-4">
+            <p className="text-sm font-semibold text-white/85">Link referral kamu</p>
+            <div className="mt-2 flex flex-wrap items-center gap-3">
+              <code className="max-w-full break-all rounded-2xl border border-dashed border-white/60 bg-white/15 px-4 py-3 text-sm font-bold">
+                {link}
+              </code>
+              <button
+                type="button"
+                onClick={copyLink}
+                className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3 text-sm font-extrabold text-[#c2187a] transition hover:-translate-y-0.5"
+              >
+                <Copy size={16} /> Salin Link Referral
+              </button>
+            </div>
+            <p className="mt-2 text-xs font-semibold text-white/75">
+              Teman yang membuka link ini langsung diarahkan ke halaman registrasi dengan kode kamu terisi otomatis.
+            </p>
+          </div>
+        ) : (
+          <p className="mt-4 max-w-lg rounded-2xl bg-white/15 px-4 py-3 text-sm font-semibold text-white/90">
+            Link referral belum aktif karena website belum punya URL publik. Setelah admin mengisi URL
+            publik di Panel Admin, link unik kamu muncul di sini. Sementara ini bagikan kode di atas.
+          </p>
+        )}
+        <p className="mt-4 max-w-lg text-sm text-white/85">
+          Temanmu memasukkan kode ini saat mendaftar. Begitu tugas pertamanya disetujui admin,
+          kamu menerima bonus <strong className="text-white">{fmtRp(ctx.state.settings.referralBonus)}</strong> langsung ke saldo.
+          Bonus cair sekali per teman dan hanya setelah tugas pertamanya Approved, jadi referral palsu tidak menghasilkan apa-apa.
+        </p>
+      </section>
+
+      <section className="mt-5 grid grid-cols-2 gap-3">
+        <div className="card p-5">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--soft)] text-[var(--accent)]">
+            <Users size={19} />
+          </span>
+          <p className="mt-3 font-display text-lg font-extrabold">{ctx.state.referrals.length} teman</p>
+          <p className="text-sm text-[var(--dim)]">Bergabung dengan kodemu</p>
+        </div>
+        <div className="card p-5">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--soft)] text-[var(--accent)]">
+            <Gift size={19} />
+          </span>
+          <p className="mt-3 font-display text-lg font-extrabold">{fmtRp(bonusTotal)}</p>
+          <p className="text-sm text-[var(--dim)]">Total bonus referral</p>
+        </div>
+      </section>
+
+      <section className="card mt-6 p-6">
+        <SectionTitle title="Teman yang bergabung" />
+        {ctx.state.referrals.length ? (
+          <ul className="divide-y divide-[var(--border)]">
+            {ctx.state.referrals.map((r) => (
+              <li key={r.id} className="flex items-center gap-3 py-3">
+                <span className="grad flex h-10 w-10 items-center justify-center rounded-full font-display text-sm font-extrabold text-white">
+                  {r.name.slice(0, 1).toUpperCase()}
+                </span>
+                <div className="flex-1">
+                  <p className="text-sm font-bold">{r.name}</p>
+                  <p className="text-xs text-[var(--dim)]">Bergabung {fmtDate(r.createdAt)}</p>
+                </div>
+                <span
+                  className={`rounded-full px-2.5 py-1 text-xs font-bold ${
+                    r.bonusPaid
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                      : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                  }`}
+                >
+                  {r.bonusPaid ? "Bonus cair" : "Belum aktif"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">
+            Belum ada teman yang bergabung. Bagikan kode <strong>{user.referralCode}</strong> ke teman-temanmu.
+          </p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function ProfilePage({ ctx, onLogout }: { ctx: Ctx; onLogout: () => void }) {
+  const user = ctx.user as AppUser;
+  const lvl = levelOf(user.xp);
+  const [name, setName] = useState(user.name);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function saveName(e: FormEvent) {
+    e.preventDefault();
+    if (name.trim().length < 2) return ctx.toast("Nama minimal 2 karakter.", "error");
+    setBusy(true);
+    await ctx.run(() => api.updateProfile({ token: ctx.token, name: name.trim() }));
+    setBusy(false);
+  }
+
+  async function savePassword(e: FormEvent) {
+    e.preventDefault();
+    if (newPassword.length < 8) return ctx.toast("Kata sandi baru minimal 8 karakter.", "error");
+    setBusy(true);
+    const result = await ctx.run(() =>
+      api.changePassword({ token: ctx.token, currentPassword, newPassword }),
+    );
+    setBusy(false);
+    if (result.success) {
+      setCurrentPassword("");
+      setNewPassword("");
+    }
+  }
+
+  const menu: Array<{ page: Page; label: string; icon: ReactNode }> = [
+    { page: "withdraw", label: "Withdraw", icon: <ArrowDownToLine size={18} /> },
+    { page: "referral", label: "Referral", icon: <Users size={18} /> },
+    { page: "transactions", label: "Riwayat Transaksi", icon: <ReceiptText size={18} /> },
+    { page: "faq", label: "FAQ", icon: <CircleQuestionMark size={18} /> },
+    { page: "support", label: "Support", icon: <LifeBuoy size={18} /> },
+  ];
+  if (user.role === "admin") {
+    menu.unshift({ page: "admin", label: "Panel Admin", icon: <ShieldCheck size={18} /> });
+  }
+
+  return (
+    <div className="fade-up">
+      <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Profil</h1>
+
+      <section className="card mt-6 flex flex-wrap items-center gap-5 p-6 sm:p-7">
+        <span className="grad flex h-20 w-20 items-center justify-center rounded-[24px] font-display text-3xl font-extrabold text-white shadow-lg">
+          {user.name.slice(0, 1).toUpperCase()}
+        </span>
+        <div className="min-w-[200px] flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-display text-xl font-extrabold">{user.name}</h2>
+            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--soft)] px-2.5 py-1 text-xs font-extrabold text-[var(--accent)]">
+              <Trophy size={12} /> Level {lvl.level}
+            </span>
+            {user.role === "admin" && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2.5 py-1 text-xs font-extrabold text-violet-600 dark:text-violet-400">
+                <ShieldCheck size={12} /> Admin
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">{user.email}</p>
+          <p className="text-sm text-[var(--dim)]">
+            Bergabung {fmtDate(user.createdAt)} · Kode referral {user.referralCode}
+          </p>
+          <div className="mt-3 max-w-sm">
+            <div className="mb-1.5 flex justify-between text-xs font-bold text-[var(--dim)]">
+              <span>
+                {lvl.into}/{lvl.span} XP ke Level {lvl.level + 1}
+              </span>
+              <span>{lvl.pct}%</span>
+            </div>
+            <ProgressBar pct={lvl.pct} />
+          </div>
+        </div>
+        <div className="text-right">
+          <p className="text-sm font-semibold text-[var(--dim)]">Saldo</p>
+          <p className="font-display text-2xl font-extrabold text-[var(--accent)]">{fmtRp(user.balance)}</p>
+        </div>
+      </section>
+
+      <nav className="card mt-5 divide-y divide-[var(--border)] p-2 lg:hidden" aria-label="Menu akun">
+        {menu.map((item) => (
+          <button
+            key={item.page}
+            type="button"
+            onClick={() => ctx.go(item.page)}
+            className="flex w-full items-center gap-3 rounded-xl px-4 py-3.5 text-left font-semibold transition hover:bg-[var(--soft)]"
+          >
+            <span className="text-[var(--accent)]">{item.icon}</span>
+            <span className="flex-1">{item.label}</span>
+            <ArrowRight size={16} className="text-[var(--dim)]" />
+          </button>
+        ))}
+      </nav>
+
+      <div className="mt-5 grid gap-5 lg:grid-cols-2">
+        <form onSubmit={saveName} className="card p-6">
+          <h2 className="font-display text-lg font-extrabold">Ubah nama</h2>
+          <label htmlFor="profile-name" className="mb-1.5 mt-4 block text-sm font-bold">
+            Nama lengkap
+          </label>
+          <input
+            id="profile-name"
+            className="input"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            {...FIELDS.updateProfile.name}
+          />
+          <button type="submit" disabled={busy} className="btn-primary mt-4">
+            Simpan Nama
+          </button>
+        </form>
+
+        <form onSubmit={savePassword} className="card p-6">
+          <h2 className="font-display text-lg font-extrabold">Ganti kata sandi</h2>
+          <label htmlFor="profile-current" className="mb-1.5 mt-4 block text-sm font-bold">
+            Kata sandi saat ini
+          </label>
+          <input
+            id="profile-current"
+            type="password"
+            className="input"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            {...FIELDS.changePassword.currentPassword}
+            autoComplete="current-password"
+          />
+          <label htmlFor="profile-new" className="mb-1.5 mt-4 block text-sm font-bold">
+            Kata sandi baru
+          </label>
+          <input
+            id="profile-new"
+            type="password"
+            className="input"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="Min. 8 karakter, huruf + angka"
+            {...FIELDS.changePassword.newPassword}
+            autoComplete="new-password"
+          />
+          <button type="submit" disabled={busy} className="btn-primary mt-4">
+            Ganti Kata Sandi
+          </button>
+        </form>
+      </div>
+
+      <button
+        type="button"
+        onClick={onLogout}
+        className="mt-6 inline-flex items-center gap-2 rounded-2xl border border-rose-500/40 px-5 py-3 font-bold text-rose-500 transition hover:bg-rose-500/10"
+      >
+        <LogOut size={17} /> Keluar dari Akun
+      </button>
+    </div>
+  );
+}
+
+function TransactionsPage({ ctx }: { ctx: Ctx }) {
+  const [filter, setFilter] = useState("all");
+  const rows = ctx.state.transactions.filter((t) => filter === "all" || t.type === filter);
+  const filters = [
+    { id: "all", label: "Semua" },
+    { id: "reward", label: "Reward" },
+    { id: "withdraw", label: "Penarikan" },
+    { id: "referral", label: "Referral" },
+    { id: "refund", label: "Pengembalian" },
+  ];
+  return (
+    <div className="fade-up">
+      <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Riwayat Transaksi</h1>
+      <p className="mt-1 text-sm text-[var(--dim)]">Semua pergerakan saldo di dompet kamu.</p>
+      <div className="mt-6 flex flex-wrap gap-2">
+        {filters.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            onClick={() => setFilter(f.id)}
+            className={`chip ${filter === f.id ? "chip-active" : ""}`}
+            aria-pressed={filter === f.id}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+      {rows.length ? (
+        <section className="card mt-5 px-6 py-2">
+          <div className="divide-y divide-[var(--border)]">
+            {rows.map((tx) => (
+              <TxRow key={tx.id} tx={tx} />
+            ))}
+          </div>
+        </section>
+      ) : (
+        <div className="mt-5">
+          <EmptyState
+            icon={<ReceiptText size={24} />}
+            title="Belum ada transaksi"
+            body="Reward dari tugas yang disetujui akan tercatat di sini."
+            action={
+              <button type="button" onClick={() => ctx.go("tasks")} className="btn-primary mt-3">
+                Lihat Daftar Tugas
+              </button>
+            }
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FaqPage({ ctx }: { ctx: Ctx }) {
+  const [open, setOpen] = useState(0);
+  return (
+    <div className="fade-up mx-auto max-w-3xl">
+      <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Pertanyaan yang Sering Ditanya</h1>
+      <p className="mt-1 text-sm text-[var(--dim)]">Hal-hal penting tentang tugas, reward, dan penarikan di SocialBoost.</p>
+      <div className="mt-7 flex flex-col gap-3">
+        {faqs(ctx.state.settings.minWithdraw, ctx.state.settings.referralBonus).map((item, i) => {
+          const isOpen = open === i;
+          return (
+            <div key={item.q} className="card overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setOpen(isOpen ? -1 : i)}
+                aria-expanded={isOpen}
+                className="flex w-full items-center justify-between gap-4 px-6 py-5 text-left font-display font-bold"
+              >
+                {item.q}
+                <ChevronDown
+                  size={19}
+                  className={`shrink-0 text-[var(--accent)] transition-transform ${isOpen ? "rotate-180" : ""}`}
+                />
+              </button>
+              {isOpen && <p className="fade-up px-6 pb-6 text-sm leading-relaxed text-[var(--dim)]">{item.a}</p>}
+            </div>
+          );
+        })}
+      </div>
+      <div className="card mt-6 flex flex-wrap items-center justify-between gap-3 p-6">
+        <p className="font-semibold">Masih ada pertanyaan lain?</p>
+        <button type="button" onClick={() => ctx.go("support")} className="btn-primary">
+          <LifeBuoy size={17} /> Hubungi Support
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function SupportPage({ ctx }: { ctx: Ctx }) {
+  const [name, setName] = useState(ctx.user?.name ?? "");
+  const [email, setEmail] = useState(ctx.user?.email ?? "");
+  const [subject, setSubject] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (name.trim().length < 2) return setError("Nama wajib diisi.");
+    if (!/^\S+@\S+\.\S+$/.test(email.trim())) return setError("Format email tidak valid.");
+    if (subject.trim().length < 3) return setError("Subjek wajib diisi.");
+    if (message.trim().length < 10) return setError("Pesan minimal 10 karakter.");
+    setBusy(true);
+    const result = await ctx.run(() =>
+      api.createTicket({
+        token: ctx.token,
+        name: name.trim(),
+        email: email.trim(),
+        subject: subject.trim(),
+        message: message.trim(),
+      }),
+    );
+    setBusy(false);
+    if (result.success) {
+      setSubject("");
+      setMessage("");
+    } else {
+      setError(result.message);
+    }
+  }
+
+  return (
+    <div className="fade-up mx-auto max-w-3xl">
+      <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Support</h1>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Ada kendala tugas, saldo, atau penarikan? Kirim pesan, admin akan membalas lewat email.
+      </p>
+
+      <form onSubmit={submit} className="card mt-7 p-6 sm:p-7">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="support-name" className="mb-1.5 block text-sm font-bold">Nama</label>
+            <input id="support-name" className="input" value={name} onChange={(e) => setName(e.target.value)} {...FIELDS.createTicket.name} />
+          </div>
+          <div>
+            <label htmlFor="support-email" className="mb-1.5 block text-sm font-bold">Email</label>
+            <input id="support-email" type="email" className="input" value={email} onChange={(e) => setEmail(e.target.value)} {...FIELDS.createTicket.email} />
+          </div>
+        </div>
+        <label htmlFor="support-subject" className="mb-1.5 mt-4 block text-sm font-bold">Subjek</label>
+        <input
+          id="support-subject"
+          className="input"
+          value={subject}
+          onChange={(e) => setSubject(e.target.value)}
+          placeholder="Contoh: Penarikan belum masuk"
+          {...FIELDS.createTicket.subject}
+        />
+        <label htmlFor="support-message" className="mb-1.5 mt-4 block text-sm font-bold">Pesan</label>
+        <textarea
+          id="support-message"
+          className="input min-h-[130px] resize-y"
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          placeholder="Ceritakan kendalamu sedetail mungkin…"
+          {...FIELDS.createTicket.message}
+        />
+        {error && (
+          <p role="alert" className="mt-4 rounded-xl bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-600 dark:text-rose-400">
+            {error}
+          </p>
+        )}
+        <button type="submit" disabled={busy} className="btn-primary mt-5 !px-6 !py-3">
+          {busy ? "Mengirim…" : "Kirim Pesan"}
+        </button>
+      </form>
+
+      {ctx.user && ctx.state.tickets.length > 0 && (
+        <section className="card mt-6 p-6">
+          <SectionTitle title="Pesan saya" />
+          <ul className="flex flex-col gap-3">
+            {ctx.state.tickets.map((t) => (
+              <li key={t.id} className="rounded-2xl border border-[var(--border)] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-display font-bold">{t.subject}</p>
+                  <StatusBadge status={t.status} />
+                </div>
+                <p className="mt-1 text-sm text-[var(--dim)]">{t.message}</p>
+                <p className="mt-1 text-xs text-[var(--dim)]">{fmtDateTime(t.createdAt)}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <div className="card mt-6 flex flex-wrap items-center justify-between gap-3 p-6">
+        <p className="font-semibold">Mungkin jawabanmu sudah ada di FAQ.</p>
+        <button type="button" onClick={() => ctx.go("faq")} className="btn-ghost">
+          <CircleQuestionMark size={17} /> Buka FAQ
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function AdminPage({ ctx }: { ctx: Ctx }) {
+  const admin = ctx.state.admin;
+  const [platform, setPlatform] = useState<"instagram" | "tiktok" | "youtube" | "telegram">("instagram");
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [reward, setReward] = useState("750");
+  const [estMinutes, setEstMinutes] = useState("2");
+  const [targetUrl, setTargetUrl] = useState("");
+  const [proofHint, setProofHint] = useState("");
+  const [popular, setPopular] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [drafts, setDrafts] = useState<
+    Record<number, { title: string; reward: string; url: string; active: boolean; popular: boolean }>
+  >({});
+  const [minInput, setMinInput] = useState<string>(() => String(ctx.state.settings.minWithdraw));
+  const [publicUrlInput, setPublicUrlInput] = useState<string>(() => ctx.state.settings.publicBaseUrl);
+  const [userSearch, setUserSearch] = useState("");
+  const [txFilter, setTxFilter] = useState("all");
+
+  if (!admin) {
+    return (
+      <EmptyState
+        icon={<ShieldCheck size={24} />}
+        title="Khusus admin"
+        body="Panel ini hanya untuk akun admin SocialBoost."
+        action={
+          <button type="button" onClick={() => ctx.go("dashboard")} className="btn-primary mt-3">
+            Kembali ke Dashboard
+          </button>
+        }
+      />
+    );
+  }
+
+  async function createTask(e: FormEvent) {
+    e.preventDefault();
+    if (title.trim().length < 3) return ctx.toast("Judul tugas wajib diisi.", "error");
+    if (description.trim().length < 5) return ctx.toast("Deskripsi wajib diisi.", "error");
+    const rewardNum = Number(reward) || 0;
+    if (rewardNum < 50) return ctx.toast("Reward minimal Rp50.", "error");
+    setBusy(true);
+    const result = await ctx.run(() =>
+      api.adminCreateTask({
+        token: ctx.token,
+        platform,
+        title: title.trim(),
+        description: description.trim(),
+        reward: rewardNum,
+        estMinutes: Math.max(1, Number(estMinutes) || 1),
+        targetUrl: targetUrl.trim(),
+        proofHint: proofHint.trim(),
+        popular,
+      }),
+    );
+    setBusy(false);
+    if (result.success) {
+      setTitle("");
+      setDescription("");
+      setTargetUrl("");
+      setProofHint("");
+      setPopular(false);
+    }
+  }
+
+  function draftFor(task: Task) {
+    return (
+      drafts[task.id] ?? {
+        title: task.title,
+        reward: String(task.reward),
+        url: task.targetUrl,
+        active: task.active === 1,
+        popular: task.popular === 1,
+      }
+    );
+  }
+
+  async function saveSettings(e: FormEvent) {
+    e.preventDefault();
+    const value = Number(minInput.replace(/[^0-9]/g, "")) || 0;
+    if (value < 1000) return ctx.toast("Minimum withdraw paling rendah Rp1.000.", "error");
+    const result = await ctx.run(() =>
+      api.adminUpdateSettings({ token: ctx.token, minWithdraw: value }),
+    );
+    if (result.success) setMinInput(String(value));
+  }
+
+  async function savePublicUrl(e: FormEvent) {
+    e.preventDefault();
+    const publicBaseUrl = publicUrlInput.trim();
+    if (publicBaseUrl && !/^https:\/\//i.test(publicBaseUrl) && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(publicBaseUrl)) {
+      return ctx.toast("URL publik harus diawali https://", "error");
+    }
+    const result = await ctx.run(() =>
+      api.adminUpdatePublicUrl({ token: ctx.token, publicBaseUrl }),
+    );
+    if (result.success) setPublicUrlInput(publicBaseUrl);
+  }
+
+  const filteredUsers = admin.users.filter(
+    (u) =>
+      !userSearch.trim() ||
+      u.name.toLowerCase().includes(userSearch.trim().toLowerCase()) ||
+      u.email.toLowerCase().includes(userSearch.trim().toLowerCase()),
+  );
+  const filteredTx = admin.recentTransactions.filter(
+    (t) => txFilter === "all" || t.type === txFilter,
+  );
+
+  return (
+    <div className="fade-up">
+      <div className="flex items-center gap-3">
+        <span className="grad flex h-11 w-11 items-center justify-center rounded-2xl text-white">
+          <ShieldCheck size={21} />
+        </span>
+        <div>
+          <h1 className="font-display text-2xl font-extrabold sm:text-3xl">Panel Admin</h1>
+          <p className="text-sm text-[var(--dim)]">
+            Kelola tugas, verifikasi bukti, atur reward & minimum withdraw, periksa transaksi, dan kelola pengguna.
+          </p>
+        </div>
+      </div>
+
+      <section className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Statistik website">
+        {[
+          { label: "Total pengguna", value: `${admin.totalUsers}` },
+          { label: "Tugas aktif / total", value: `${admin.activeTasks}/${admin.totalTasks}` },
+          { label: "Bukti Pending", value: `${admin.submissions.length}` },
+          { label: "Penarikan Pending/Processing", value: `${admin.pendingWithdrawals.length}` },
+          { label: "Reward tertunda", value: fmtRp(admin.pendingRewardTotal) },
+          { label: "Total saldo pengguna", value: fmtRp(admin.totalUserBalance) },
+          { label: "Total sudah dibayarkan", value: fmtRp(admin.totalPaidOut) },
+          { label: "Pesan support terbuka", value: `${admin.openTickets.length}` },
+        ].map((s) => (
+          <div key={s.label} className="card p-5">
+            <p className="font-display text-2xl font-extrabold">{s.value}</p>
+            <p className="text-sm text-[var(--dim)]">{s.label}</p>
+          </div>
+        ))}
+      </section>
+
+      <form onSubmit={saveSettings} className="card mt-6 p-6">
+        <SectionTitle title="Pengaturan platform" />
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[220px] flex-1">
+            <label htmlFor="admin-min-withdraw" className="mb-1.5 block text-sm font-bold">
+              Minimum withdraw (Rp)
+            </label>
+            <input
+              id="admin-min-withdraw"
+              aria-label="Minimum withdraw (Rp)"
+              {...FIELDS.adminUpdateSettings.minWithdraw}
+              type="text"
+              inputMode="numeric"
+              className="input"
+              value={minInput}
+              onChange={(e) => setMinInput(e.target.value.replace(/[^0-9]/g, ""))}
+            />
+          </div>
+          <button type="submit" className="btn-primary">
+            Simpan Pengaturan
+          </button>
+        </div>
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          Berlaku langsung untuk semua pengguna. Bonus referral saat ini {fmtRp(ctx.state.settings.referralBonus)} per teman aktif.
+        </p>
+      </form>
+
+      <form onSubmit={savePublicUrl} className="card mt-6 p-6">
+        <SectionTitle title="URL publik & link referral" />
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[260px] flex-1">
+            <label htmlFor="admin-public-url" className="mb-1.5 block text-sm font-bold">
+              URL publik website
+            </label>
+            <input
+              id="admin-public-url"
+              aria-label="URL publik website"
+              {...FIELDS.adminUpdatePublicUrl.publicBaseUrl}
+              type="url"
+              inputMode="url"
+              className="input"
+              placeholder="https://socialboost.example.com"
+              value={publicUrlInput}
+              onChange={(e) => setPublicUrlInput(e.target.value)}
+            />
+          </div>
+          <button type="submit" className="btn-primary">
+            Simpan URL Publik
+          </button>
+        </div>
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          Isi setelah website benar-benar online di domain sendiri — link referral setiap pengguna
+          otomatis menjadi <strong className="text-[var(--text)]">URL/?ref=KODE</strong> dan membuka halaman registrasi
+          dengan kode terisi. Kosongkan bila belum deploy; jangan isi URL yang belum aktif.
+        </p>
+      </form>
+
+      <section className="card mt-6 p-6" aria-label="Kesiapan publik">
+        <SectionTitle title="Kesiapan publik" />
+        <ul className="flex flex-col gap-3">
+          {(() => {
+            const activeTasks = admin.allTasks.filter((t) => t.active === 1);
+            const withUrl = activeTasks.filter((t) => t.targetUrl.trim()).length;
+            const items: Array<{ label: string; detail: string; ready: boolean }> = [
+              {
+                label: "URL publik & link referral",
+                detail: ctx.state.settings.publicBaseUrl
+                  ? `Aktif di ${ctx.state.settings.publicBaseUrl}/?ref=KODE`
+                  : "Belum diisi — website belum punya URL publik. Perlu hosting + domain + HTTPS, lalu isi URL-nya di Pengaturan platform di atas.",
+                ready: Boolean(ctx.state.settings.publicBaseUrl),
+              },
+              {
+                label: "Tautan tujuan tugas",
+                detail:
+                  activeTasks.length === 0
+                    ? "Belum ada tugas aktif."
+                    : withUrl === activeTasks.length
+                      ? `Semua ${activeTasks.length} tugas aktif punya tautan tujuan.`
+                      : `${withUrl} dari ${activeTasks.length} tugas aktif punya tautan tujuan. Isi tautan asli di Kelola tugas agar pengguna tahu akun/postingan mana yang dikerjakan.`,
+                ready: activeTasks.length > 0 && withUrl === activeTasks.length,
+              },
+              {
+                label: "Pembayaran withdraw",
+                detail:
+                  "Masih manual: admin mengirim dana ke DANA/OVO/GoPay/bank lalu menandai Completed. Belum ada payment gateway/payout otomatis.",
+                ready: false,
+              },
+              {
+                label: "Email verifikasi & reset kata sandi",
+                detail:
+                  "Belum ada layanan email, jadi belum ada verifikasi email dan lupa kata sandi mandiri. Perlu penyedia email (mis. Resend/SMTP) saat deploy publik.",
+                ready: false,
+              },
+              {
+                label: "Keamanan akun",
+                detail:
+                  "Kata sandi ter-hash PBKDF2, akun terkunci setelah 5 kali gagal login, akun suspended tidak bisa login dan sesinya dicabut, saldo & status Approved hanya bisa diubah server/admin.",
+                ready: true,
+              },
+            ];
+            return items.map((item) => (
+              <li key={item.label} className="flex items-start gap-3 rounded-2xl border border-[var(--border)] p-4">
+                <span
+                  className={`mt-0.5 shrink-0 rounded-full px-2.5 py-1 text-xs font-extrabold ${
+                    item.ready
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                      : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                  }`}
+                >
+                  {item.ready ? "Siap" : "Perlu konfigurasi"}
+                </span>
+                <span>
+                  <strong className="block text-sm">{item.label}</strong>
+                  <span className="text-sm text-[var(--dim)]">{item.detail}</span>
+                </span>
+              </li>
+            ));
+          })()}
+        </ul>
+      </section>
+
+      <section className="card mt-6 p-6">
+        <SectionTitle title={`Bukti tugas Pending (${admin.submissions.length})`} />
+        {admin.submissions.length ? (
+          <ul className="flex flex-col gap-3">
+            {admin.submissions.map((s) => (
+              <li key={s.id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-[var(--border)] p-4">
+                <span
+                  className="flex h-11 w-11 items-center justify-center rounded-xl"
+                  style={{ background: platformMeta(s.platform).soft, color: platformMeta(s.platform).color }}
+                >
+                  <PlatformIcon platform={s.platform} size={21} />
+                </span>
+                <div className="min-w-[200px] flex-1">
+                  <p className="font-display font-bold">{s.taskTitle}</p>
+                  <p className="text-sm text-[var(--dim)]">
+                    {s.userName} ({s.userEmail}) · bukti: <strong className="text-[var(--text)]">{s.proof}</strong>
+                    {s.submittedAt ? ` · ${fmtDateTime(s.submittedAt)}` : ""}
+                  </p>
+                </div>
+                <span className="font-display font-extrabold text-[var(--accent)]">{fmtRp(s.reward)}</span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="btn-primary !px-4 !py-2 text-sm"
+                    onClick={() =>
+                      ctx.run(() => api.adminReviewSubmission({ token: ctx.token, completionId: s.id, approve: true }))
+                    }
+                  >
+                    <Check size={15} /> Approved
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost !px-4 !py-2 text-sm"
+                    onClick={() =>
+                      ctx.run(() => api.adminReviewSubmission({ token: ctx.token, completionId: s.id, approve: false }))
+                    }
+                  >
+                    <CircleX size={15} /> Rejected
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">Tidak ada bukti yang menunggu tinjauan.</p>
+        )}
+      </section>
+
+      <section className="card mt-6 p-6">
+        <SectionTitle title={`Penarikan menunggu (${admin.pendingWithdrawals.length})`} />
+        {admin.pendingWithdrawals.length ? (
+          <ul className="flex flex-col gap-3">
+            {admin.pendingWithdrawals.map((w) => (
+              <li key={w.id} className="flex flex-wrap items-center gap-4 rounded-2xl border border-[var(--border)] p-4">
+                <div className="min-w-[220px] flex-1">
+                  <p className="flex flex-wrap items-center gap-2 font-display font-bold">
+                    {fmtRp(w.amount)} ke {w.method.toUpperCase()} <StatusBadge status={w.status} />
+                  </p>
+                  <p className="text-sm text-[var(--dim)]">
+                    {w.userName} ({w.userEmail}) · {w.accountNumber} a.n. {w.accountName}
+                  </p>
+                  <p className="text-xs text-[var(--dim)]">{fmtDateTime(w.createdAt)} · kirim dana manual dulu, lalu tandai Completed</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {w.status === "pending" && (
+                    <button
+                      type="button"
+                      className="btn-ghost !px-4 !py-2 text-sm"
+                      onClick={() =>
+                        ctx.run(() =>
+                          api.adminReviewWithdrawal({ token: ctx.token, withdrawalId: w.id, decision: "processing" }),
+                        )
+                      }
+                    >
+                      <Clock size={15} /> Processing
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-primary !px-4 !py-2 text-sm"
+                    onClick={() =>
+                      ctx.run(() =>
+                        api.adminReviewWithdrawal({ token: ctx.token, withdrawalId: w.id, decision: "completed" }),
+                      )
+                    }
+                  >
+                    <Check size={15} /> Completed
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost !px-4 !py-2 text-sm"
+                    onClick={() =>
+                      ctx.run(() =>
+                        api.adminReviewWithdrawal({ token: ctx.token, withdrawalId: w.id, decision: "rejected" }),
+                      )
+                    }
+                  >
+                    <CircleX size={15} /> Rejected
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">Tidak ada penarikan yang menunggu.</p>
+        )}
+      </section>
+
+      <form onSubmit={createTask} className="card mt-6 p-6">
+        <SectionTitle title="Tambah tugas baru" />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="admin-platform" className="mb-1.5 block text-sm font-bold">Platform</label>
+            <select
+              id="admin-platform"
+              className="input"
+              value={platform}
+              onChange={(e) => setPlatform(e.target.value as typeof platform)}
+            >
+              {PLATFORMS.map((p) => (
+                <option key={p.id} value={p.id}>{p.label}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="admin-title" className="mb-1.5 block text-sm font-bold">Judul tugas</label>
+            <input id="admin-title" className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Contoh: Follow @akunmitra" {...FIELDS.adminCreateTask.title} />
+          </div>
+          <div className="sm:col-span-2">
+            <label htmlFor="admin-desc" className="mb-1.5 block text-sm font-bold">Deskripsi / instruksi detail</label>
+            <textarea id="admin-desc" className="input min-h-[80px]" value={description} onChange={(e) => setDescription(e.target.value)} {...FIELDS.adminCreateTask.description} />
+          </div>
+          <div>
+            <label htmlFor="admin-reward" className="mb-1.5 block text-sm font-bold">Reward (Rp)</label>
+            <input id="admin-reward" {...FIELDS.adminCreateTask.reward} type="text" inputMode="numeric" className="input" value={reward} onChange={(e) => setReward(e.target.value.replace(/[^0-9]/g, ""))} />
+          </div>
+          <div>
+            <label htmlFor="admin-est" className="mb-1.5 block text-sm font-bold">Estimasi (menit)</label>
+            <input id="admin-est" {...FIELDS.adminCreateTask.estMinutes} type="text" inputMode="numeric" className="input" value={estMinutes} onChange={(e) => setEstMinutes(e.target.value.replace(/[^0-9]/g, ""))} />
+          </div>
+          <div>
+            <label htmlFor="admin-url" className="mb-1.5 block text-sm font-bold">Tautan tugas</label>
+            <input id="admin-url" className="input" value={targetUrl} onChange={(e) => setTargetUrl(e.target.value)} placeholder="https://…" {...FIELDS.adminCreateTask.targetUrl} />
+          </div>
+          <div>
+            <label htmlFor="admin-proof" className="mb-1.5 block text-sm font-bold">Petunjuk bukti</label>
+            <input id="admin-proof" className="input" value={proofHint} onChange={(e) => setProofHint(e.target.value)} placeholder="Contoh: Username Instagram kamu" {...FIELDS.adminCreateTask.proofHint} />
+          </div>
+        </div>
+        <label className="mt-4 flex cursor-pointer items-center gap-2.5 text-sm font-semibold">
+          <input type="checkbox" checked={popular} onChange={(e) => setPopular(e.target.checked)} className="h-5 w-5 accent-[#f72585]" />
+          Tandai sebagai tugas populer
+        </label>
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          Tugas yang melanggar kebijakan platform (bot, spam, akun palsu, engagement berbayar) ditolak otomatis oleh server.
+        </p>
+        <button type="submit" disabled={busy} className="btn-primary mt-5">
+          <Plus size={17} /> {busy ? "Menambah…" : "Tambah Tugas"}
+        </button>
+      </form>
+
+      <section className="card mt-6 p-6">
+        <SectionTitle title="Kelola tugas & reward" />
+        <p className="mb-4 text-sm text-[var(--dim)]">
+          Ubah judul, reward, dan tautan tujuan, lalu simpan. Reward baru berlaku untuk pengerjaan berikutnya; tugas yang sudah pernah dikerjakan tidak bisa dihapus, cukup nonaktifkan.
+        </p>
+        <ul className="flex flex-col gap-3">
+          {admin.allTasks.map((task) => {
+            const draft = draftFor(task);
+            const meta = platformMeta(task.platform);
+            return (
+              <li key={task.id} className="rounded-2xl border border-[var(--border)] p-4">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span
+                    className="flex h-10 w-10 items-center justify-center rounded-xl"
+                    style={{ background: meta.soft, color: meta.color }}
+                  >
+                    <PlatformIcon platform={task.platform} size={20} />
+                  </span>
+                  <div className="min-w-[180px] flex-1">
+                    <p className="font-display text-sm font-bold">{task.title}</p>
+                    <p className="text-xs text-[var(--dim)]">
+                      {meta.label} · {fmtRp(task.reward)} · {task.active ? "Aktif" : "Nonaktif"}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <input
+                    aria-label={`Judul tugas ${task.title}`}
+                    className="input min-w-[200px] flex-1 !py-2 text-sm"
+                    value={draft.title}
+                    onChange={(e) => setDrafts((d) => ({ ...d, [task.id]: { ...draftFor(task), title: e.target.value } }))}
+                    {...FIELDS.adminUpdateTask.title}
+                  />
+                  <input
+                    aria-label={`Reward tugas ${task.title}`}
+                    {...FIELDS.adminUpdateTask.reward}
+                    type="text"
+                    inputMode="numeric"
+                    className="input !w-28 !py-2 text-sm"
+                    value={draft.reward}
+                    onChange={(e) => setDrafts((d) => ({ ...d, [task.id]: { ...draftFor(task), reward: e.target.value.replace(/[^0-9]/g, "") } }))}
+                  />
+                  <input
+                    aria-label={`Tautan tujuan ${task.title}`}
+                    className="input min-w-[220px] flex-1 !py-2 text-sm"
+                    value={draft.url}
+                    onChange={(e) => setDrafts((d) => ({ ...d, [task.id]: { ...draftFor(task), url: e.target.value } }))}
+                    placeholder="https://tautan-tugas…"
+                    {...FIELDS.adminUpdateTask.targetUrl}
+                  />
+                  <label className="flex cursor-pointer items-center gap-1.5 text-sm font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={draft.active}
+                      onChange={(e) => setDrafts((d) => ({ ...d, [task.id]: { ...draftFor(task), active: e.target.checked } }))}
+                      className="h-5 w-5 accent-[#f72585]"
+                    />
+                    Aktif
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1.5 text-sm font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={draft.popular}
+                      onChange={(e) => setDrafts((d) => ({ ...d, [task.id]: { ...draftFor(task), popular: e.target.checked } }))}
+                      className="h-5 w-5 accent-[#f72585]"
+                    />
+                    Populer
+                  </label>
+                  <button
+                    type="button"
+                    className="btn-ghost !px-4 !py-2 text-sm"
+                    onClick={() => {
+                      const rewardNum = Number(draft.reward) || 0;
+                      if (draft.title.trim().length < 3) return ctx.toast("Judul tugas wajib diisi.", "error");
+                      if (rewardNum < 50) return ctx.toast("Reward minimal Rp50.", "error");
+                      void ctx.run(() =>
+                        api.adminUpdateTask({
+                          token: ctx.token,
+                          taskId: task.id,
+                          title: draft.title.trim(),
+                          description: task.description,
+                          reward: rewardNum,
+                          estMinutes: task.estMinutes,
+                          targetUrl: draft.url.trim(),
+                          proofHint: task.proofHint,
+                          active: draft.active,
+                          popular: draft.popular,
+                        }),
+                      );
+                    }}
+                  >
+                    Simpan
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost !px-4 !py-2 text-sm"
+                    aria-label={`Hapus tugas ${task.title}`}
+                    onClick={() =>
+                      ctx.run(() => api.adminDeleteTask({ token: ctx.token, taskId: task.id }))
+                    }
+                  >
+                    <CircleX size={15} /> Hapus
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      <section className="card mt-6 p-6">
+        <SectionTitle title={`Kelola pengguna (${admin.users.length})`} />
+        <label htmlFor="admin-user-search" className="sr-only">Cari pengguna</label>
+        <input
+          id="admin-user-search"
+          aria-label="Cari pengguna"
+          className="input mb-4"
+          value={userSearch}
+          onChange={(e) => setUserSearch(e.target.value)}
+          placeholder="Cari nama atau email pengguna…"
+        />
+        {filteredUsers.length ? (
+          <ul className="flex flex-col gap-3">
+            {filteredUsers.map((u) => (
+              <li key={u.id} className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--border)] p-4">
+                <span className="grad flex h-10 w-10 shrink-0 items-center justify-center rounded-full font-display text-sm font-extrabold text-white">
+                  {u.name.slice(0, 1).toUpperCase()}
+                </span>
+                <div className="min-w-[200px] flex-1">
+                  <p className="flex flex-wrap items-center gap-2 font-display text-sm font-bold">
+                    {u.name}
+                    <span className="rounded-full bg-[var(--soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--accent)]">
+                      {u.role === "admin" ? "Admin" : "Pengguna"}
+                    </span>
+                    <StatusBadge status={u.status} />
+                  </p>
+                  <p className="text-xs text-[var(--dim)]">
+                    {u.email} · saldo {fmtRp(u.balance)} · total {fmtRp(u.totalEarned)} · {u.approvedTasks} tugas Approved · kode {u.referralCode}
+                  </p>
+                </div>
+                {u.id !== ctx.user?.id && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="btn-ghost !px-3.5 !py-2 text-sm"
+                      onClick={() =>
+                        ctx.run(() =>
+                          api.adminManageUser({
+                            token: ctx.token,
+                            userId: u.id,
+                            role: u.role === "admin" ? "user" : "admin",
+                          }),
+                        )
+                      }
+                    >
+                      {u.role === "admin" ? "Jadikan Pengguna" : "Jadikan Admin"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost !px-3.5 !py-2 text-sm"
+                      onClick={() =>
+                        ctx.run(() =>
+                          api.adminManageUser({
+                            token: ctx.token,
+                            userId: u.id,
+                            status: u.status === "suspended" ? "active" : "suspended",
+                          }),
+                        )
+                      }
+                    >
+                      {u.status === "suspended" ? "Aktifkan" : "Nonaktifkan"}
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">Tidak ada pengguna yang cocok.</p>
+        )}
+      </section>
+
+      <section className="card mt-6 p-6">
+        <SectionTitle
+          title="Periksa transaksi"
+          action={
+            <label className="flex items-center gap-2 text-sm font-semibold text-[var(--dim)]">
+              Jenis
+              <select
+                aria-label="Filter jenis transaksi"
+                value={txFilter}
+                onChange={(e) => setTxFilter(e.target.value)}
+                className="input !w-auto !py-2 text-sm"
+              >
+                <option value="all">Semua</option>
+                <option value="reward">Reward tugas</option>
+                <option value="withdraw">Withdraw</option>
+                <option value="referral">Referral</option>
+                <option value="refund">Refund</option>
+              </select>
+            </label>
+          }
+        />
+        {filteredTx.length ? (
+          <ul className="divide-y divide-[var(--border)]">
+            {filteredTx.slice(0, 30).map((t) => (
+              <li key={t.id} className="flex flex-wrap items-center gap-3 py-3">
+                <div className="min-w-[200px] flex-1">
+                  <p className="text-sm font-semibold">{t.description}</p>
+                  <p className="text-xs text-[var(--dim)]">
+                    {t.userName} ({t.userEmail}) · {fmtDateTime(t.createdAt)}
+                  </p>
+                </div>
+                <span className={`font-display text-sm font-extrabold ${t.amount >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
+                  {t.amount >= 0 ? "+" : "−"}
+                  {fmtRp(t.amount)}
+                </span>
+                <StatusBadge status={t.status} />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">Belum ada transaksi pada filter ini.</p>
+        )}
+      </section>
+
+      <section className="card mt-6 p-6">
+        <SectionTitle title={`Pesan support terbuka (${admin.openTickets.length})`} />
+        {admin.openTickets.length ? (
+          <ul className="flex flex-col gap-3">
+            {admin.openTickets.map((t) => (
+              <li key={t.id} className="rounded-2xl border border-[var(--border)] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-display font-bold">{t.subject}</p>
+                  <button
+                    type="button"
+                    className="btn-ghost !px-3.5 !py-1.5 text-sm"
+                    onClick={() => ctx.run(() => api.adminCloseTicket({ token: ctx.token, ticketId: t.id }))}
+                  >
+                    Tandai Dibalas
+                  </button>
+                </div>
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  {t.name} ({t.email}) · {fmtDateTime(t.createdAt)}
+                </p>
+                <p className="mt-2 text-sm">{t.message}</p>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">Tidak ada pesan support yang terbuka.</p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function TaskModal({ ctx, task, onClose }: { ctx: Ctx; task: Task; onClose: () => void }) {
+  const meta = platformMeta(task.platform);
+  const completion = completionFor(ctx.state, task.id);
+  const [proof, setProof] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function start() {
+    setBusy(true);
+    setError("");
+    const result = await ctx.run(() => api.startTask({ token: ctx.token, taskId: task.id }));
+    setBusy(false);
+    if (!result.success) setError(result.message);
+  }
+
+  async function submitProof(e: FormEvent) {
+    e.preventDefault();
+    if (!completion) return;
+    if (proof.trim().length < 3) return setError("Bukti minimal 3 karakter.");
+    setBusy(true);
+    setError("");
+    const result = await ctx.run(() =>
+      api.submitTask({ token: ctx.token, completionId: completion.id, proof: proof.trim() }),
+    );
+    setBusy(false);
+    if (result.success) {
+      onClose();
+      ctx.go("my-tasks");
+    } else {
+      setError(result.message);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={task.title}
+      onClick={onClose}
+    >
+      <div
+        className="card fade-up max-h-[92vh] w-full max-w-lg overflow-y-auto !rounded-b-none p-6 pb-safe sm:!rounded-[20px] sm:p-7"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <span
+            className="flex h-14 w-14 items-center justify-center rounded-2xl"
+            style={{ background: meta.soft, color: meta.color }}
+          >
+            <PlatformIcon platform={task.platform} size={28} />
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup detail tugas"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] text-[var(--dim)] hover:text-[var(--accent)]"
+          >
+            <X size={17} />
+          </button>
+        </div>
+        <p className="mt-4 text-xs font-bold uppercase tracking-wide" style={{ color: meta.color }}>
+          {meta.label}
+        </p>
+        <h2 className="mt-1 font-display text-2xl font-extrabold leading-snug">{task.title}</h2>
+        <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">{task.description}</p>
+
+        <div className="mt-5 grid grid-cols-2 gap-3">
+          <div className="rounded-2xl bg-[var(--soft)] p-4 text-center">
+            <p className="text-xs font-bold text-[var(--dim)]">Reward</p>
+            <p className="font-display text-xl font-extrabold text-[var(--accent)]">{fmtRp(task.reward)}</p>
+          </div>
+          <div className="rounded-2xl bg-[var(--soft)] p-4 text-center">
+            <p className="text-xs font-bold text-[var(--dim)]">Estimasi waktu</p>
+            <p className="font-display text-xl font-extrabold">±{task.estMinutes} menit</p>
+          </div>
+        </div>
+
+        <ol className="mt-5 flex flex-col gap-2.5 text-sm">
+          {[
+            task.targetUrl
+              ? "Buka tautan tugas di bawah ini."
+              : "Tautan tujuan akan diberikan admin — kerjakan sesuai instruksi di atas.",
+            "Selesaikan aksinya (follow / like / subscribe / join) dan pertahankan minimal 7 hari.",
+            `Kirim bukti: ${task.proofHint || "username akun kamu"}. Reward masuk setelah admin menyetujui (Approved).`,
+            "Kerjakan secara wajar dengan akun aslimu — tanpa bot, spam, atau akun palsu, sesuai kebijakan platform.",
+          ].map((step, i) => (
+            <li key={step} className="flex gap-3">
+              <span className="grad flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white">
+                {i + 1}
+              </span>
+              <span className="text-[var(--dim)]">{step}</span>
+            </li>
+          ))}
+        </ol>
+
+        {task.targetUrl && (
+          <a
+            href={task.targetUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="btn-ghost mt-5 w-full"
+          >
+            <ExternalLink size={16} /> Buka Tautan Tugas
+          </a>
+        )}
+
+        {error && (
+          <p role="alert" className="mt-4 rounded-xl bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-600 dark:text-rose-400">
+            {error}
+          </p>
+        )}
+
+        <div className="mt-6">
+          {!completion || completion.status === "rejected" ? (
+            <button type="button" onClick={start} disabled={busy} className="btn-primary w-full !py-3.5 text-base">
+              {busy ? "Memulai…" : completion?.status === "rejected" ? "Kerjakan Ulang Tugas" : "Mulai Tugas"}
+            </button>
+          ) : completion.status === "in_progress" ? (
+            <form onSubmit={submitProof}>
+              <label htmlFor="task-proof" className="mb-1.5 block text-sm font-bold">
+                Bukti pengerjaan
+              </label>
+              <input
+                id="task-proof"
+                className="input"
+                value={proof}
+                onChange={(e) => setProof(e.target.value)}
+                placeholder={task.proofHint || "Username akun kamu"}
+                {...FIELDS.submitTask.proof}
+              />
+              <button type="submit" disabled={busy} className="btn-primary mt-3 w-full !py-3.5 text-base">
+                {busy ? "Mengirim…" : "Kirim Bukti"}
+              </button>
+            </form>
+          ) : completion.status === "submitted" ? (
+            <p className="flex items-center justify-center gap-2 rounded-2xl bg-violet-500/10 px-4 py-3.5 text-sm font-bold text-violet-600 dark:text-violet-400">
+              <Clock size={16} /> Pending — bukti sedang ditinjau admin
+            </p>
+          ) : (
+            <p className="flex items-center justify-center gap-2 rounded-2xl bg-emerald-500/10 px-4 py-3.5 text-sm font-bold text-emerald-600 dark:text-emerald-400">
+              <BadgeCheck size={16} /> Approved — reward sudah masuk saldo
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const NAV_ITEMS: Array<{ page: Page; label: string; icon: ReactNode }> = [
+  { page: "dashboard", label: "Dashboard", icon: <LayoutDashboard size={19} /> },
+  { page: "tasks", label: "Daftar Tugas", icon: <ListTodo size={19} /> },
+  { page: "my-tasks", label: "Tugas Saya", icon: <ClipboardCheck size={19} /> },
+  { page: "wallet", label: "Wallet", icon: <Wallet size={19} /> },
+  { page: "withdraw", label: "Withdraw", icon: <ArrowDownToLine size={19} /> },
+  { page: "referral", label: "Referral", icon: <Users size={19} /> },
+  { page: "transactions", label: "Riwayat Transaksi", icon: <ReceiptText size={19} /> },
+  { page: "profile", label: "Profil", icon: <User size={19} /> },
+  { page: "faq", label: "FAQ", icon: <CircleQuestionMark size={19} /> },
+  { page: "support", label: "Support", icon: <LifeBuoy size={19} /> },
+];
+
+const MOBILE_NAV: Array<{ page: Page; label: string; icon: ReactNode }> = [
+  { page: "dashboard", label: "Beranda", icon: <LayoutDashboard size={21} /> },
+  { page: "tasks", label: "Tugas", icon: <ListTodo size={21} /> },
+  { page: "my-tasks", label: "Tugas Saya", icon: <ClipboardCheck size={21} /> },
+  { page: "wallet", label: "Wallet", icon: <Wallet size={21} /> },
+  { page: "profile", label: "Profil", icon: <User size={21} /> },
+];
+
+export function App() {
+  const queryClient = useQueryClient();
+  const [theme, setTheme] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem("socialboost-theme");
+      if (saved === "dark" || saved === "light") return saved;
+    } catch {
+      /* ignore */
+    }
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  });
+  const [token, setToken] = useState<string>(() => {
+    try {
+      return localStorage.getItem("socialboost-token") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [inviteRef] = useState<string>(() => incomingReferralCode());
+  // Arriving through a referral link goes straight to registration with the
+  // inviter's code prefilled.
+  const [page, setPage] = useState<Page>(() =>
+    token ? "dashboard" : inviteRef ? "register" : "landing",
+  );
+  const [search, setSearch] = useState("");
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [activeTask, setActiveTask] = useState<Task | null>(null);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const toastId = useRef(0);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem("socialboost-theme", theme);
+    } catch {
+      /* ignore */
+    }
+  }, [theme]);
+
+  const stateQuery = useQuery({
+    queryKey: ["socialboost-state", token],
+    queryFn: () => api.getState({ token }),
+  });
+  const state = stateQuery.data;
+  const user = state?.user ?? null;
+
+  // Invalid/expired token: clear it and fall back to landing.
+  useEffect(() => {
+    if (state && token && !state.user) {
+      setToken("");
+      try {
+        localStorage.removeItem("socialboost-token");
+      } catch {
+        /* ignore */
+      }
+      setPage((p) => (p === "login" || p === "register" ? p : "landing"));
+    }
+  }, [state, token]);
+
+  function toast(message: string, kind: "success" | "error" = "success") {
+    const id = ++toastId.current;
+    setToasts((t) => [...t.slice(-3), { id, message, kind }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3800);
+  }
+
+  function go(next: Page) {
+    setPage(next);
+    setShowNotifications(false);
+    window.scrollTo({ top: 0 });
+  }
+
+  async function run(fn: () => Promise<{ success: boolean; message: string }>) {
+    try {
+      const result = await fn();
+      toast(result.message, result.success ? "success" : "error");
+      await queryClient.invalidateQueries({ queryKey: ["socialboost-state"] });
+      return result;
+    } catch {
+      const message = "Terjadi gangguan. Coba lagi sebentar.";
+      toast(message, "error");
+      return { success: false, message };
+    }
+  }
+
+  function handleAuthed(newToken: string) {
+    setToken(newToken);
+    try {
+      localStorage.setItem("socialboost-token", newToken);
+      localStorage.removeItem("socialboost-ref");
+    } catch {
+      /* ignore */
+    }
+    setPage("dashboard");
+    window.scrollTo({ top: 0 });
+  }
+
+  async function handleLogout() {
+    const current = token;
+    setToken("");
+    try {
+      localStorage.removeItem("socialboost-token");
+    } catch {
+      /* ignore */
+    }
+    setPage("landing");
+    if (current) {
+      try {
+        await api.logout({ token: current });
+      } catch {
+        /* ignore */
+      }
+    }
+    toast("Kamu sudah keluar. Sampai jumpa!");
+    await queryClient.invalidateQueries({ queryKey: ["socialboost-state"] });
+  }
+
+  const ctx: Ctx | null = state
+    ? {
+        state,
+        user,
+        token,
+        go,
+        toast,
+        run,
+        openTask: (task) => setActiveTask(task),
+        search,
+        setSearch,
+      }
+    : null;
+
+  const toastStack = (
+    <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[60] flex flex-col items-center gap-2 px-4 lg:bottom-8">
+      {toasts.map((t) => (
+        <div
+          key={t.id}
+          role="status"
+          className={`toast-in pointer-events-auto flex max-w-md items-center gap-2.5 rounded-2xl px-5 py-3.5 text-sm font-bold text-white shadow-2xl ${
+            t.kind === "success" ? "grad" : "bg-rose-600"
+          }`}
+        >
+          {t.kind === "success" ? <CircleCheck size={17} /> : <CircleX size={17} />}
+          {t.message}
+        </div>
+      ))}
+    </div>
+  );
+
+  if (!ctx) {
+    return (
+      <div className="mx-auto min-h-screen max-w-6xl px-4 py-10 pt-safe sm:px-6">
+        <div className="flex items-center gap-3">
+          <span className="grad flex h-11 w-11 items-center justify-center rounded-2xl text-white">
+            <Zap size={22} fill="currentColor" className="pulse-dot" />
+          </span>
+          <p className="font-display text-xl font-extrabold">
+            Social<span className="grad-text">Boost</span>
+          </p>
+        </div>
+        {stateQuery.isError ? (
+          <div className="card mt-10 flex flex-col items-center gap-3 p-10 text-center">
+            <p className="font-display text-lg font-bold">Gagal memuat SocialBoost</p>
+            <p className="text-sm text-[var(--dim)]">Periksa koneksimu lalu coba lagi.</p>
+            <button type="button" onClick={() => stateQuery.refetch()} className="btn-primary mt-2">
+              Coba Lagi
+            </button>
+          </div>
+        ) : (
+          <div className="mt-10 flex flex-col gap-4" aria-label="Memuat SocialBoost">
+            <div className="skeleton h-44 w-full !rounded-[28px]" />
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              <div className="skeleton h-28" />
+              <div className="skeleton h-28" />
+              <div className="skeleton h-28" />
+              <div className="skeleton h-28" />
+            </div>
+            <div className="skeleton h-56 w-full" />
+          </div>
+        )}
+        {toastStack}
+      </div>
+    );
+  }
+
+  const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
+
+  // Public pages (also reachable while signed out).
+  if (!user) {
+    return (
+      <>
+        {page === "login" || page === "register" ? (
+          <AuthPage ctx={ctx} mode={page} onAuthed={handleAuthed} theme={theme} onToggleTheme={toggleTheme} initialReferral={inviteRef} />
+        ) : page === "tasks" ? (
+          <PublicShell ctx={ctx} theme={theme} onToggleTheme={toggleTheme}>
+            <TasksPage ctx={ctx} />
+          </PublicShell>
+        ) : page === "faq" ? (
+          <PublicShell ctx={ctx} theme={theme} onToggleTheme={toggleTheme}>
+            <FaqPage ctx={ctx} />
+          </PublicShell>
+        ) : page === "support" ? (
+          <PublicShell ctx={ctx} theme={theme} onToggleTheme={toggleTheme}>
+            <SupportPage ctx={ctx} />
+          </PublicShell>
+        ) : (
+          <LandingPage ctx={ctx} theme={theme} onToggleTheme={toggleTheme} />
+        )}
+        {toastStack}
+      </>
+    );
+  }
+
+  const unread = ctx.state.notifications.filter((n) => !n.isRead).length;
+  const navItems =
+    user.role === "admin"
+      ? [...NAV_ITEMS, { page: "admin" as Page, label: "Panel Admin", icon: <ShieldCheck size={19} /> }]
+      : NAV_ITEMS;
+
+  return (
+    <div className="min-h-screen lg:flex">
+      {/* Desktop sidebar */}
+      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] px-4 py-6 lg:flex">
+        <div className="px-2">
+          <Logo onClick={() => go("dashboard")} />
+        </div>
+        <nav className="mt-8 flex flex-1 flex-col gap-1 overflow-y-auto" aria-label="Navigasi utama">
+          {navItems.map((item) => (
+            <button
+              key={item.page}
+              type="button"
+              onClick={() => go(item.page)}
+              aria-current={page === item.page ? "page" : undefined}
+              className={`nav-item ${page === item.page ? "nav-item-active" : ""}`}
+            >
+              {item.icon}
+              {item.label}
+            </button>
+          ))}
+        </nav>
+        <div className="mt-4 rounded-2xl bg-[var(--soft)] p-4">
+          <p className="text-xs font-bold text-[var(--dim)]">Saldo kamu</p>
+          <p className="font-display text-xl font-extrabold text-[var(--accent)]">{fmtRp(user.balance)}</p>
+          <button type="button" onClick={() => go("withdraw")} className="btn-primary mt-3 w-full !py-2 text-sm">
+            Tarik Saldo
+          </button>
+        </div>
+        <button type="button" onClick={handleLogout} className="nav-item mt-3 hover:!bg-rose-500/10 hover:!text-rose-500">
+          <LogOut size={19} /> Keluar
+        </button>
+      </aside>
+
+      <div className="min-w-0 flex-1">
+        {/* Header */}
+        <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/85 pt-safe backdrop-blur">
+          <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6">
+            <span className="lg:hidden">
+              <Logo onClick={() => go("dashboard")} />
+            </span>
+            <div className="relative hidden flex-1 sm:block">
+              <Search size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
+              <input
+                aria-label="Cari tugas"
+                className="input !rounded-full !pl-10"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  if (page !== "tasks") setPage("tasks");
+                }}
+                placeholder="Cari tugas, platform, atau reward…"
+              />
+            </div>
+            <div className="ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="Cari tugas"
+                onClick={() => go("tasks")}
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] sm:hidden"
+              >
+                <Search size={18} />
+              </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label={`Notifikasi${unread ? `, ${unread} belum dibaca` : ""}`}
+                  aria-expanded={showNotifications}
+                  onClick={() => setShowNotifications((v) => !v)}
+                  className="relative flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                >
+                  <Bell size={18} />
+                  {unread > 0 && (
+                    <span className="grad absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] font-extrabold text-white">
+                      {unread}
+                    </span>
+                  )}
+                </button>
+                {showNotifications && (
+                  <div className="card fade-up absolute right-0 top-12 z-40 w-[min(340px,86vw)] p-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="font-display font-extrabold">Notifikasi</h2>
+                      {unread > 0 && (
+                        <button
+                          type="button"
+                          className="text-xs font-bold text-[var(--accent)]"
+                          onClick={() => run(() => api.markNotificationsRead({ token }))}
+                        >
+                          Tandai dibaca
+                        </button>
+                      )}
+                    </div>
+                    {ctx.state.notifications.length ? (
+                      <ul className="mt-3 flex max-h-[50vh] flex-col gap-1 overflow-y-auto">
+                        {ctx.state.notifications.slice(0, 10).map((n) => (
+                          <li key={n.id} className="flex gap-2.5 rounded-xl px-2 py-2 hover:bg-[var(--soft)]">
+                            <span
+                              className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${n.isRead ? "bg-[var(--border)]" : "grad"}`}
+                              aria-hidden
+                            />
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold">{n.title}</p>
+                              <p className="text-sm text-[var(--dim)]">{n.body}</p>
+                              <p className="text-xs text-[var(--dim)]">{fmtDateTime(n.createdAt)}</p>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-3 text-sm text-[var(--dim)]">Belum ada notifikasi.</p>
+                    )}
+                  </div>
+                )}
+              </div>
+              <ThemeToggle theme={theme} onToggle={toggleTheme} />
+              <button
+                type="button"
+                onClick={() => go("profile")}
+                aria-label={`Profil ${user.name}`}
+                className="grad flex h-10 w-10 items-center justify-center rounded-full font-display text-sm font-extrabold text-white"
+              >
+                {user.name.slice(0, 1).toUpperCase()}
+              </button>
+            </div>
+          </div>
+          {/* Mobile search row */}
+          {page === "tasks" && (
+            <div className="px-4 pb-3 sm:hidden">
+              <div className="relative">
+                <Search size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
+                <input
+                  aria-label="Cari tugas"
+                  className="input !rounded-full !pl-10"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Cari tugas…"
+                />
+              </div>
+            </div>
+          )}
+        </header>
+
+        <main className="mx-auto max-w-6xl px-4 pb-28 pt-6 sm:px-6 lg:pb-12">
+          {page === "dashboard" || page === "landing" || page === "login" || page === "register" ? (
+            <DashboardPage ctx={ctx} />
+          ) : page === "tasks" ? (
+            <TasksPage ctx={ctx} />
+          ) : page === "my-tasks" ? (
+            <MyTasksPage ctx={ctx} />
+          ) : page === "wallet" ? (
+            <WalletPage ctx={ctx} />
+          ) : page === "withdraw" ? (
+            <WithdrawPage ctx={ctx} />
+          ) : page === "referral" ? (
+            <ReferralPage ctx={ctx} />
+          ) : page === "transactions" ? (
+            <TransactionsPage ctx={ctx} />
+          ) : page === "profile" ? (
+            <ProfilePage ctx={ctx} onLogout={handleLogout} />
+          ) : page === "faq" ? (
+            <FaqPage ctx={ctx} />
+          ) : page === "support" ? (
+            <SupportPage ctx={ctx} />
+          ) : page === "admin" ? (
+            <AdminPage ctx={ctx} />
+          ) : (
+            <DashboardPage ctx={ctx} />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile bottom nav */}
+      <nav
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border)] bg-[var(--surface)]/95 pb-safe backdrop-blur lg:hidden"
+        aria-label="Navigasi bawah"
+      >
+        <div className="grid grid-cols-5">
+          {MOBILE_NAV.map((item) => {
+            const active = page === item.page;
+            return (
+              <button
+                key={item.page}
+                type="button"
+                onClick={() => go(item.page)}
+                aria-current={active ? "page" : undefined}
+                className={`flex flex-col items-center gap-1 py-2.5 text-[11px] font-bold transition ${
+                  active ? "text-[var(--accent)]" : "text-[var(--dim)]"
+                }`}
+              >
+                <span className={`rounded-full px-3.5 py-1 ${active ? "bg-[var(--soft)]" : ""}`}>{item.icon}</span>
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {activeTask && <TaskModal ctx={ctx} task={activeTask} onClose={() => setActiveTask(null)} />}
+      {toastStack}
+    </div>
+  );
+}
+
+function PublicShell({
+  ctx,
+  theme,
+  onToggleTheme,
+  children,
+}: {
+  ctx: Ctx;
+  theme: string;
+  onToggleTheme: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/85 pt-safe backdrop-blur">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <Logo onClick={() => ctx.go("landing")} />
+          <div className="flex items-center gap-2">
+            <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+            <button type="button" onClick={() => ctx.go("login")} className="btn-ghost hidden !py-2 sm:inline-flex">
+              Masuk
+            </button>
+            <button type="button" onClick={() => ctx.go("register")} className="btn-primary whitespace-nowrap !px-3.5 !py-2 sm:!px-5">
+              Daftar Gratis
+            </button>
+          </div>
+        </div>
+      </header>
+      <main className="mx-auto max-w-6xl px-4 pb-20 pt-8 sm:px-6">{children}</main>
+    </div>
+  );
+}

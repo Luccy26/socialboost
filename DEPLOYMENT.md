@@ -1,0 +1,220 @@
+# SocialBoost — Persiapan Deployment Publik
+
+Status saat ini: **belum ter-deploy ke URL publik**, tetapi konfigurasi
+deployment Railway dan Render sudah siap di repo ini (`railway.json`,
+`render.yaml`, `Dockerfile`, server standalone di `standalone/`).
+**Railway adalah jalur yang disarankan** karena trial dan plan Free-nya
+tidak memerlukan kartu kredit; Render ternyata meminta verifikasi kartu
+(otorisasi sementara $1) walaupun memakai free tier. Tidak ada URL publik
+yang dikarang di dalam aplikasi; URL baru ada setelah hosting selesai
+deploy pertama kali.
+
+## Yang sudah siap di dalam aplikasi
+
+- Register/login berkatasandi (hash PBKDF2, kunci akun setelah 5× gagal),
+  sesi kedaluwarsa 30 hari, akun suspended tidak bisa login dan sesinya
+  dicabut dari backend.
+- Tugas Instagram/TikTok/YouTube/Telegram: mulai → kirim bukti → Pending →
+  Approved/Rejected oleh admin. Status Approved dan saldo hanya bisa diubah
+  server/admin; pengguna tidak bisa memalsukan status atau mengubah saldo.
+- Wallet (saldo, reward tertunda, total pendapatan, riwayat), withdraw
+  Pending → Processing → Completed/Rejected dengan validasi saldo dan
+  minimum yang diatur admin, refund otomatis bila ditolak.
+- Referral: kode unik per pengguna, hubungan pengundang–pengguna baru
+  tersimpan, bonus cair sekali setelah tugas pertama teman Approved.
+  Link referral berbentuk `URL_PUBLIK/?ref=KODE`; membuka link itu
+  mengarahkan ke halaman registrasi dengan kode terisi otomatis.
+- Panel admin terlindungi role admin di backend (bukan hanya disembunyikan
+  di UI): kelola tugas/reward, verifikasi bukti, withdraw, pengguna
+  (role/suspend), transaksi, statistik, pengaturan, checklist kesiapan
+  publik.
+- Light/dark mode tersimpan, tampilan mobile-first.
+
+## Deployment ke Railway (tanpa kartu kredit) — disarankan
+
+Fakta plan (dicek 2026-12-09 dari pengumuman resmi Railway
+https://railway.com/changelog/2026-12-04-free-plan-5-dollars):
+
+- Akun baru mulai dengan **trial $5 kredit selama 30 hari, tanpa kartu**.
+- Setelah trial, **plan Free memberi $5 kredit pemakaian setiap bulan,
+  tanpa kartu kredit** (naik dari $1 sejak Desember 2026). Kredit reset
+  tiap siklus dan tidak menumpuk.
+- Di plan Free, service **tidur saat idle** dan bangun pada request
+  berikutnya (pengunjung pertama menunggu beberapa detik), batasnya
+  1 project, maks. 3 service, 1 vCPU / 0,5 GB RAM per service, volume
+  database 0,5 GB, dan **tidak bisa domain custom** (pakai subdomain
+  gratis `*.up.railway.app`). Bila kredit $5 habis di tengah bulan,
+  service berhenti sampai kredit berikutnya masuk.
+- Untuk SocialBoost (1 service aplikasi + 1 Postgres, trafik awal kecil),
+  kredit itu cukup untuk mulai. Upgrade ke Hobby ($5/bulan, perlu kartu)
+  hanya bila butuh always-on atau domain custom.
+
+Yang sudah disiapkan di repo:
+
+- `railway.json` — config-as-code: builder `DOCKERFILE`, health check
+  `/healthz`, restart `ON_FAILURE` maks. 10×. Railway membaca file ini
+  otomatis dari root repo.
+- `Dockerfile` — build client + server standalone dengan Bun, runtime
+  image tanpa `node_modules` (bundle mandiri). Server membaca `PORT`
+  dari Railway dan bind `0.0.0.0`.
+- `standalone/` — server production yang menjalankan action handler yang
+  sama persis dengan artifact (`server/src/actions.ts`) di atas Postgres
+  (`standalone/schema-pg.ts`), migrasi idempoten saat startup, seed
+  katalog tugas sekali, rate limit, security header, pepper kata sandi
+  dari `SESSION_SECRET`. Desain, fitur, dan struktur halaman tidak berubah.
+- Link referral aktif otomatis: server membaca `RAILWAY_PUBLIC_DOMAIN`
+  bawaan Railway (atau `PUBLIC_BASE_URL` untuk domain custom) dan mengisi
+  URL publik hanya bila masih kosong, jadi pengaturan admin tidak tertimpa.
+- Catatan: `railway.json` tidak bisa membuat service Postgres atau mengisi
+  variabel — dua hal itu dilakukan sekali di dashboard (langkah 3–4 di
+  bawah). Ini memang batasan config-as-code Railway, bukan kekurangan repo.
+
+Langkah yang harus dilakukan pemilik akun:
+
+1. Buat akun di **railway.com** — daftar pakai akun **GitHub** (paling
+   gampang, sekaligus untuk menghubungkan repo). Tidak diminta kartu.
+   Bila belum punya GitHub, buat dulu di github.com.
+2. Push folder proyek ini ke repository GitHub (privat boleh).
+   `.gitignore` sudah mengecualikan database lokal dan `.env`.
+3. Di Railway: **New Project → Deploy from GitHub repo**, pilih repo
+   SocialBoost. Railway membaca `railway.json` + `Dockerfile` dan mulai
+   build. Deploy pertama mungkin gagal/healthcheck merah karena variabel
+   belum diisi — itu normal, lanjut ke langkah 4–5 lalu redeploy.
+4. Di project yang sama: **+ New → Database → PostgreSQL**. Railway
+   membuat service bernama `Postgres` (jangan diganti namanya, atau
+   sesuaikan reference di langkah 5).
+5. Klik service aplikasi → tab **Variables** → tambahkan tiga variabel:
+   - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}`
+     (ketik persis begitu; ini reference variable, bukan teks biasa —
+     Railway menggantinya dengan connection string Postgres internal)
+   - `SESSION_SECRET` = string acak minimal 32 karakter. Buat sendiri,
+     misalnya dari password manager, atau jalankan `openssl rand -hex 32`.
+     **Jangan diganti/dihapus setelah ada pengguna terdaftar** — hash kata
+     sandi di-pepper dengan secret ini.
+   - `NODE_ENV` = `production`
+   Jangan mengisi `PORT` manual; Railway mengisinya otomatis. Menyimpan
+   variabel memicu redeploy otomatis.
+6. Klik service aplikasi → **Settings → Networking → Generate Domain**.
+   Railway memberi subdomain gratis berbentuk
+   `https://socialboost-xxxx.up.railway.app` (nama persisnya ditentukan
+   Railway). HTTPS aktif otomatis. Redeploy sekali lagi bila perlu agar
+   `RAILWAY_PUBLIC_DOMAIN` terbaca dan link referral aktif.
+7. Buka URL itu dan **daftar pertama kali dengan akun sendiri** —
+   pendaftar pertama menjadi admin. Lakukan sebelum membagikan link ke
+   siapa pun.
+8. Di Panel Admin: isi tautan tujuan (`targetUrl`) tugas yang aktif atau
+   buat tugas asli, periksa minimum withdraw, dan pastikan link referral
+   di halaman Referral sudah berbentuk URL publik.
+9. Setiap `git push` ke branch utama akan auto-deploy ulang.
+
+Batasan yang wajib diketahui sebelum mengundang pengguna:
+
+- Kredit Free $5/bulan dipakai bersama oleh aplikasi **dan** Postgres.
+  Pantau pemakaian di dashboard Railway (Usage); bila kredit habis,
+  service berhenti sampai bulan berikutnya. Tidur-saat-idle membantu
+  menghemat kredit untuk trafik kecil.
+- Volume Postgres Free 0,5 GB dan tidak ada backup otomatis di plan Free.
+  Ekspor/backup manual berkala sangat disarankan begitu ada saldo
+  pengguna sungguhan.
+- Filesystem Railway ephemeral; semua data persisten ada di Postgres,
+  bukan di file lokal.
+- `SESSION_SECRET` jangan diganti/dihapus setelah ada pengguna terdaftar.
+
+## Deployment ke Render (free tier, perlu verifikasi kartu)
+
+Perhatian: Render meminta **verifikasi kartu kredit** (otorisasi sementara
+$1 USD, tidak ditagih) walaupun memakai free tier. Bila tidak punya kartu,
+gunakan Railway di atas.
+
+Yang sudah disiapkan di repo:
+
+- `render.yaml` — Blueprint: web service Docker (plan free, region
+  Singapore) + Postgres (plan free), `DATABASE_URL` terhubung otomatis
+  dari database, `SESSION_SECRET` dibuat otomatis oleh Render,
+  health check `/healthz`.
+- `Dockerfile` — build client + server standalone dengan Bun, runtime
+  image tanpa `node_modules` (bundle mandiri).
+- `standalone/` — server production yang menjalankan action handler yang
+  sama persis dengan artifact (`server/src/actions.ts`) di atas Postgres
+  (`standalone/schema-pg.ts`, nama tabel/kolom identik), migrasi
+  idempoten saat startup, seed katalog tugas sekali, rate limit,
+  security header, dan pepper kata sandi dari `SESSION_SECRET`.
+  Desain, fitur, dan struktur halaman tidak berubah.
+- Link referral aktif otomatis: server membaca `RENDER_EXTERNAL_URL`
+  bawaan Render (atau `PUBLIC_BASE_URL` untuk domain custom) dan mengisi
+  URL publik hanya bila masih kosong, jadi pengaturan admin tidak tertimpa.
+
+Langkah yang harus dilakukan pemilik akun:
+
+1. Buat akun di render.com (bisa pakai akun GitHub) dan akun GitHub bila
+   belum punya.
+2. Push folder proyek ini ke repository GitHub (privat boleh).
+   `.gitignore` sudah mengecualikan database lokal dan `.env`.
+3. Di Render: **New → Blueprint**, hubungkan repository tersebut,
+   Render membaca `render.yaml`, lalu **Apply**. Render membuat web
+   service `socialboost` dan database `socialboost-db`, mengisi
+   `DATABASE_URL`, dan membuat `SESSION_SECRET`.
+4. Tunggu build + deploy selesai (beberapa menit). URL publik muncul di
+   dashboard service, bentuknya `https://socialboost-xxxx.onrender.com`
+   (nama persisnya ditentukan Render). HTTPS aktif otomatis.
+5. Buka URL itu dan **daftar pertama kali dengan akun sendiri** —
+   pendaftar pertama menjadi admin. Lakukan sebelum membagikan link ke
+   siapa pun.
+6. Di Panel Admin: isi tautan tujuan (`targetUrl`) tugas yang aktif atau
+   buat tugas asli, periksa minimum withdraw, dan pastikan link referral
+   di halaman Referral sudah berbentuk URL publik.
+7. Setiap `git push` ke branch utama akan auto-deploy ulang
+   (`autoDeploy: true`).
+
+Batasan free tier yang wajib diketahui sebelum mengundang pengguna:
+
+- Web service free **tidur setelah 15 menit** tanpa pengunjung; pengunjung
+  berikutnya menunggu ±1 menit sampai bangun. Kuota 750 jam instance/bulan.
+- Postgres free **kedaluwarsa 30 hari** setelah dibuat (1 GB, tanpa
+  backup), lalu ada masa tenggang 14 hari untuk upgrade sebelum data
+  dihapus permanen. Sebelum hari ke-30: upgrade database di Render, atau
+  ganti `DATABASE_URL` ke Postgres eksternal (mis. Neon free, tambahkan
+  `?sslmode=require`). Saldo dan akun pengguna ada di database ini —
+  jangan sampai terhapus.
+- Filesystem Render ephemeral; semua data persisten ada di Postgres,
+  bukan di file lokal.
+- `SESSION_SECRET` jangan diganti/dihapus setelah ada pengguna terdaftar:
+  hash kata sandi di-pepper dengan secret ini dan tidak akan terverifikasi
+  lagi bila secret berubah.
+
+Menjalankan di luar Railway/Render (opsional): `docker build -t socialboost .`
+lalu `docker run -e PORT=3000 -e DATABASE_URL=postgres://… -e
+SESSION_SECRET=… -p 3000:3000 socialboost`. Contoh env di `.env.example`.
+
+## Langkah yang masih diperlukan untuk publik sungguhan
+
+1. **Domain custom (opsional).** Subdomain gratis `*.up.railway.app`
+   (Railway) atau `*.onrender.com` (Render) sudah cukup untuk mulai.
+   Domain custom di Railway perlu plan berbayar; bila membeli domain,
+   tambahkan di hosting, arahkan DNS sesuai petunjuknya, lalu set
+   `PUBLIC_BASE_URL` ke domain tersebut.
+2. **Database jangka panjang + backup.** Di Railway Free tidak ada backup
+   otomatis (volume 0,5 GB); di Render Postgres free kedaluwarsa 30 hari.
+   Backup manual berkala, dan upgrade/pindah sebelum data pengguna
+   sungguhan menumpuk.
+3. **Tautan tujuan tugas.** Isi `targetUrl` asli untuk setiap tugas aktif
+   (saat ini tugas awal belum punya tautan tujuan) atau nonaktifkan tugas
+   contoh dan buat tugas asli.
+4. **Pembayaran.** Withdraw masih manual oleh admin. Untuk payout otomatis
+   perlu payment gateway/payout API (mis. Xendit/Midtrans) + rekening bisnis
+   dan dana float; sampai itu ada, kirim dana manual dulu baru tandai
+   Completed.
+5. **Email.** Perlu penyedia email (Resend/SMTP) untuk verifikasi email dan
+   reset kata sandi mandiri — saat ini belum ada.
+6. **Legal & operasional.** Syarat & Ketentuan, Kebijakan Privasi, kontak
+   support resmi, dan aturan anti-penyalahgunaan yang dipublikasikan.
+7. **Keamanan production.** Rate limit dasar sudah ada di server
+   standalone; tambahkan monitoring dan rotasi kredensial admin.
+
+## Yang masih simulasi/manual
+
+- Pembayaran withdraw: manual oleh admin, bukan transfer otomatis.
+- Verifikasi bukti tugas: manual oleh admin berdasarkan bukti teks
+  (username/komentar), belum ada verifikasi otomatis ke platform media sosial.
+- Tugas awal adalah katalog contoh generik tanpa tautan tujuan sampai admin
+  mengisinya.
