@@ -101,11 +101,14 @@ const PG_DDL = [
      public_base_url TEXT NOT NULL DEFAULT '',
      support_email TEXT NOT NULL DEFAULT '',
      topup_instructions TEXT NOT NULL DEFAULT '')`,
-  // Note: topup_instructions is intentionally not named here — on existing
-  // deployments the column is only added by the ALTERs in initialize(),
-  // which run after this DDL.
-  `INSERT INTO settings (id, min_withdraw, public_base_url, support_email)
-     VALUES (1, 10000, '', '') ON CONFLICT (id) DO NOTHING`,
+  // Note: only id and min_withdraw are named here — on existing
+  // deployments, later columns (public_base_url, support_email,
+  // topup_instructions, services_seeded) do not exist yet when this DDL
+  // runs; they are added by the ALTERs in initialize() afterwards and
+  // take their defaults. Naming any of them here crashes startup on an
+  // old database before the server ever listens (Railway healthcheck).
+  `INSERT INTO settings (id, min_withdraw)
+     VALUES (1, 10000) ON CONFLICT (id) DO NOTHING`,
   `CREATE TABLE IF NOT EXISTS campaign_services (
      service_key TEXT PRIMARY KEY, price_per_1000 BIGINT NOT NULL,
      updated_at BIGINT NOT NULL)`,
@@ -247,8 +250,11 @@ async function initialize(): Promise<void> {
   }
   // Existing deployments predate some columns; add them idempotently.
   const extraColumns: Array<[string, string]> = [
+    ["settings", "public_base_url TEXT NOT NULL DEFAULT ''"],
     ["settings", "support_email TEXT NOT NULL DEFAULT ''"],
     ["settings", "topup_instructions TEXT NOT NULL DEFAULT ''"],
+    ["users", "status TEXT NOT NULL DEFAULT 'active'"],
+    ["users", "referral_bonus_paid INTEGER NOT NULL DEFAULT 0"],
     ["users", "advertiser_balance BIGINT NOT NULL DEFAULT 0"],
     ["tasks", "campaign_id INTEGER"],
     ["settings", "services_seeded INTEGER NOT NULL DEFAULT 0"],
