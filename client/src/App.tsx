@@ -55,6 +55,7 @@ import { api, type ApiResponse } from "./api";
 // The owner's own QRIS (ULTRAMANSHOP) bundled as the default QRIS image;
 // admin can replace it in Panel Admin → Metode Pembayaran.
 import qrisDefaultImage from "./assets/qris-ultramanshop.png";
+import { DEFAULT_QRIS_PAYLOAD, dynamicQrisQr, isValidQrisPayload } from "./qris";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 
@@ -447,6 +448,129 @@ function ProofScreenshot({ src, alt }: { src: string; alt: string }) {
   );
 }
 
+// Buyer payment proof is a required photo/screenshot upload. The file is
+// downscaled to a JPEG data URL (proofImageFileToDataUrl) before it is
+// sent, exactly like linked-account profile screenshots.
+function PaymentProofUpload({
+  id,
+  label,
+  ariaLabel,
+  value,
+  disabled,
+  onChange,
+  onError,
+}: {
+  id: string;
+  label: string;
+  ariaLabel: string;
+  value: string;
+  disabled?: boolean;
+  onChange: (dataUrl: string) => void;
+  onError: (message: string) => void;
+}) {
+  const [reading, setReading] = useState(false);
+  async function onFile(file: File | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      onError(
+        "Bukti pembayaran harus berupa foto/screenshot. Unggah screenshot bukti pembayaran (JPG atau PNG).",
+      );
+      return;
+    }
+    setReading(true);
+    try {
+      onChange(await proofImageFileToDataUrl(file));
+    } catch {
+      onError(
+        "Foto itu tidak bisa dibaca (formatnya mungkin HEIC). Unggah screenshot bukti pembayaran dalam format JPG atau PNG.",
+      );
+    } finally {
+      setReading(false);
+    }
+  }
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1.5 block text-sm font-bold">
+        {label}
+      </label>
+      <p className="mb-2 text-sm text-[var(--dim)]">
+        Unggah screenshot/foto bukti pembayaran yang jelas — nominal, tujuan
+        pembayaran, dan waktu transaksi harus terlihat.
+      </p>
+      <input
+        id={id}
+        type="file"
+        accept="image/*"
+        className="input"
+        aria-label={ariaLabel}
+        disabled={disabled || reading}
+        onChange={(e) => {
+          void onFile(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+      {reading && (
+        <p className="mt-2 text-xs font-semibold text-[var(--dim)]">
+          Membaca foto…
+        </p>
+      )}
+      {value && (
+        <div className="mt-3">
+          <ProofScreenshot src={value} alt="Foto bukti pembayaran yang akan dikirim" />
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <p className="text-xs font-semibold text-[var(--dim)]">
+              Ketuk gambar untuk memperbesar. Pastikan nominal dan tujuan
+              terlihat jelas.
+            </p>
+            <button
+              type="button"
+              className="btn-ghost !px-3 !py-1.5 text-xs"
+              disabled={disabled}
+              onClick={() => onChange("")}
+            >
+              <X size={13} /> Hapus foto
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Renders a stored payment proof: photo thumbnail (tap to enlarge) for new
+// uploads; legacy text/link proofs from before photo upload still render
+// as text so old orders never break.
+function PaymentProofView({ proof, alt }: { proof: string; alt: string }) {
+  if (!proof) return null;
+  if (proof.startsWith("data:image/")) {
+    return (
+      <div className="mt-2 max-w-sm">
+        <ProofScreenshot src={proof} alt={alt} />
+        <p className="mt-1.5 text-xs font-semibold text-[var(--dim)]">
+          Foto bukti pembayaran — ketuk untuk memperbesar.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <p className="mt-1 break-all text-sm text-[var(--dim)]">
+      Bukti:{" "}
+      {/^https?:\/\//i.test(proof) ? (
+        <a
+          href={proof}
+          target="_blank"
+          rel="noreferrer"
+          className="font-semibold text-[var(--accent)] hover:underline"
+        >
+          {proof}
+        </a>
+      ) : (
+        <strong className="text-[var(--text)]">{proof}</strong>
+      )}
+    </p>
+  );
+}
+
 function CountBadge({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
@@ -794,7 +918,7 @@ function faqs(minWithdraw: number, referralBonus: number) {
   },
   {
     q: "Bagaimana cara menjadi pengiklan dan memesan layanan?",
-    a: "Masuk ke akunmu, beralih ke sisi Pengiklan, lalu tekan Pesan Layanan: pilih platform (Instagram, TikTok, YouTube, atau Telegram), pilih jenis layanan, masukkan link target, dan tentukan jumlahnya. Harga dihitung otomatis. Checkout bisa dibayar manual (DANA, GoPay, OVO, bank, atau QRIS) — nama pemilik, nomor tujuan atau gambar QRIS, dan total harga tampil otomatis sesuai metode yang dipilih, lalu kirim bukti pembayaran — atau dari saldo pengiklan yang sudah terverifikasi. Pesanan diproses admin setelah pembayaran terverifikasi.",
+    a: "Masuk ke akunmu, beralih ke sisi Pengiklan, lalu tekan Pesan Layanan: pilih platform (Instagram, TikTok, YouTube, atau Telegram), pilih jenis layanan, masukkan link target, dan tentukan jumlahnya. Harga dihitung otomatis. Checkout bisa dibayar manual (DANA, GoPay, OVO, bank, atau QRIS) — nama pemilik, nomor tujuan atau kode QRIS, dan total harga tampil otomatis sesuai metode yang dipilih — khusus QRIS nominalnya sudah terisi otomatis saat di-scan, jadi tidak perlu mengetik jumlah — lalu unggah foto/screenshot bukti pembayaran yang jelas (nominal, tujuan, dan waktu terlihat) — atau dari saldo pengiklan yang sudah terverifikasi. Pesanan diproses admin setelah pembayaran terverifikasi.",
   },
   {
     q: "Apa saja status pesanan pengiklan?",
@@ -3672,7 +3796,14 @@ async function qrImageFileToDataUrl(file: File): Promise<string> {
 
 // Detail tujuan pembayaran admin yang tampil otomatis sesuai metode yang
 // dipilih pembeli (atau snapshot tersimpan pada pesanan). Pembeli tidak
-// mengetik nomor tujuan; nomor selalu dari pengaturan admin.
+// mengetik nomor tujuan; nomor selalu dari pengaturan admin. Untuk QRIS,
+// kode QR dibuat ulang di browser dengan nominal persis total belanja
+// (lihat ./qris) supaya aplikasi pembayaran pembeli langsung mengisi
+// jumlahnya — pembeli tidak mengetik nominal, jadi tidak ada lagi risiko
+// kelebihan/kekurangan bayar. Payload QRIS admin tersimpan di kolom
+// accountNumber metode QRIS; kosong berarti payload bawaan ULTRAMANSHOP
+// (selama gambar QRIS-nya juga bawaan). Payload tidak valid / gambar
+// pengganti tanpa payload -> gambar QRIS statis + instruksi manual.
 function PaymentDestination({
   method,
   accountName,
@@ -3690,52 +3821,105 @@ function PaymentDestination({
   amount: number;
   amountLabel?: string;
 }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"number" | "amount" | null>(null);
   const label = paymentMethodLabel(method);
   const numberLabel =
     TRANSFER_METHODS.find((m) => m.id === method)?.numberLabel ?? "Nomor tujuan";
-  async function copyNumber() {
+  async function copyText(kind: "number" | "amount", text: string) {
     try {
-      await navigator.clipboard.writeText(accountNumber);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText(text);
+      setCopied(kind);
+      window.setTimeout(() => setCopied(null), 2000);
     } catch {
-      setCopied(false);
+      setCopied(null);
     }
   }
+  const amountRow = (displayLabel: string) => (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
+      <dt className="text-[var(--dim)]">{displayLabel}</dt>
+      <dd className="flex items-center gap-2">
+        <span className="font-display text-2xl font-extrabold text-[var(--accent)]">
+          {fmtRp(amount)}
+        </span>
+        {amount > 0 && (
+          <button
+            type="button"
+            onClick={() => void copyText("amount", String(amount))}
+            aria-label={`Salin nominal ${fmtRp(amount)}`}
+            className="btn-ghost !px-3 !py-1.5 text-xs"
+          >
+            {copied === "amount" ? <Check size={13} /> : <Copy size={13} />}
+            {copied === "amount" ? "Tersalin" : "Salin nominal"}
+          </button>
+        )}
+      </dd>
+    </div>
+  );
   if (method === "qris") {
+    const customImage = qrImage.startsWith("data:image/");
+    const payload = accountNumber.trim()
+      ? accountNumber.trim()
+      : customImage
+        ? ""
+        : DEFAULT_QRIS_PAYLOAD;
+    const dynamicQr = payload && amount > 0 ? dynamicQrisQr(payload, amount) : null;
     return (
       <div
         className="rounded-2xl border border-[var(--accent)] bg-[var(--soft)] p-4"
         aria-live="polite"
       >
         <p className="font-display text-sm font-extrabold">Bayar pakai QRIS</p>
-        <img
-          src={qrisImageSrc(qrImage)}
-          alt={`Kode QRIS a.n. ${accountName}`}
-          className="mx-auto mt-3 w-full max-w-[320px] rounded-2xl bg-white"
-        />
+        {dynamicQr ? (
+          <svg
+            viewBox={`0 0 ${dynamicQr.size} ${dynamicQr.size}`}
+            role="img"
+            aria-label={`Kode QRIS a.n. ${accountName} sebesar ${fmtRp(amount)}, nominal terisi otomatis`}
+            className="mx-auto mt-3 w-full max-w-[320px] rounded-2xl bg-white"
+            shapeRendering="crispEdges"
+          >
+            <rect width={dynamicQr.size} height={dynamicQr.size} fill="#ffffff" />
+            <path d={dynamicQr.path} fill="#000000" />
+          </svg>
+        ) : (
+          <img
+            src={qrisImageSrc(qrImage)}
+            alt={`Kode QRIS a.n. ${accountName}`}
+            className="mx-auto mt-3 w-full max-w-[320px] rounded-2xl bg-white"
+          />
+        )}
         <dl className="mt-3 flex flex-col gap-2 text-sm">
           <div className="flex flex-wrap justify-between gap-2">
             <dt className="text-[var(--dim)]">Nama pemilik QRIS</dt>
             <dd className="font-bold">{accountName}</dd>
           </div>
-          <div className="flex flex-wrap justify-between gap-2 border-t border-[var(--border)] pt-2">
-            <dt className="text-[var(--dim)]">
-              {amountLabel === "Total yang harus ditransfer"
-                ? "Total yang harus dibayar"
-                : amountLabel}
-            </dt>
-            <dd className="font-display text-base font-extrabold text-[var(--accent)]">
-              {fmtRp(amount)}
-            </dd>
-          </div>
+          {amountRow(
+            amountLabel === "Total yang harus ditransfer"
+              ? "Total yang harus dibayar"
+              : amountLabel,
+          )}
         </dl>
-        <p className="mt-2 text-xs text-[var(--dim)]">
-          Scan kode QRIS di atas pakai aplikasi pembayaran berlogo QRIS, bayar sesuai total di
-          atas, pastikan nama pemilik yang muncul sama dengan nama di atas, lalu kirim bukti
-          pembayaran.
-        </p>
+        {dynamicQr ? (
+          <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
+            Scan kode QRIS di atas pakai aplikasi pembayaran berlogo QRIS —{" "}
+            <strong className="text-[var(--text)]">
+              nominal {fmtRp(amount)} sudah terisi otomatis
+            </strong>
+            , kamu tidak perlu mengetik jumlahnya. Periksa nama pemilik dan nominal yang
+            muncul sama persis dengan di atas, jangan ubah nominalnya, lalu bayar dan unggah foto bukti pembayarannya.
+          </p>
+        ) : amount > 0 ? (
+          <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
+            Scan kode QRIS di atas pakai aplikasi pembayaran berlogo QRIS, lalu ketik nominal{" "}
+            <strong className="text-[var(--text)]">{fmtRp(amount)}</strong> persis seperti di
+            atas — jangan lebih, jangan kurang. Pastikan nama pemilik yang muncul sama dengan
+            nama di atas, lalu unggah foto bukti pembayarannya.
+          </p>
+        ) : (
+          <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
+            Isi nominal di atas dulu — kode QRIS akan dibuat dengan nominal yang terisi
+            otomatis, jadi kamu tinggal scan dan bayar.
+          </p>
+        )}
       </div>
     );
   }
@@ -3761,12 +3945,12 @@ function PaymentDestination({
             <strong className="font-display text-base tracking-wide">{accountNumber}</strong>
             <button
               type="button"
-              onClick={copyNumber}
+              onClick={() => void copyText("number", accountNumber)}
               aria-label={`Salin ${numberLabel.toLowerCase()} ${label}`}
               className="btn-ghost !px-3 !py-1.5 text-xs"
             >
-              {copied ? <Check size={13} /> : <Copy size={13} />}
-              {copied ? "Tersalin" : "Salin"}
+              {copied === "number" ? <Check size={13} /> : <Copy size={13} />}
+              {copied === "number" ? "Tersalin" : "Salin nomor"}
             </button>
           </dd>
         </div>
@@ -3774,21 +3958,18 @@ function PaymentDestination({
           <dt className="text-[var(--dim)]">Nama pemilik akun</dt>
           <dd className="font-bold">{accountName}</dd>
         </div>
-        <div className="flex flex-wrap justify-between gap-2 border-t border-[var(--border)] pt-2">
-          <dt className="text-[var(--dim)]">{amountLabel}</dt>
-          <dd className="font-display text-base font-extrabold text-[var(--accent)]">
-            {fmtRp(amount)}
-          </dd>
-        </div>
+        {amountRow(amountLabel)}
       </dl>
-      <p className="mt-2 text-xs text-[var(--dim)]">
-        Pastikan nama pemilik yang muncul di aplikasi pembayaranmu sama dengan nama di atas
-        sebelum transfer.
+      <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
+        Transfer{" "}
+        <strong className="text-[var(--text)]">persis {fmtRp(amount)}</strong> — jangan lebih,
+        jangan kurang. Pakai tombol <strong className="text-[var(--text)]">Salin nominal</strong>{" "}
+        lalu tempel di aplikasi pembayaranmu supaya tidak salah ketik, dan pastikan nama pemilik
+        yang muncul sama dengan nama di atas sebelum transfer.
       </p>
     </div>
   );
 }
-
 type Order = State["orders"][number];
 
 function OrderHistoryList({ order }: { order: Order }) {
@@ -3911,9 +4092,9 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
         "error",
       );
     }
-    if (draft.proof.trim().length < 5) {
+    if (!draft.proof.startsWith("data:image/")) {
       return ctx.toast(
-        "Bukti pembayaran wajib diisi (tautan bukti atau nomor referensi).",
+        "Unggah foto/screenshot bukti pembayaran dulu sebelum mengirim.",
         "error",
       );
     }
@@ -3945,8 +4126,11 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
         "error",
       );
     }
-    if (topupProof.trim().length < 5) {
-      return ctx.toast("Bukti transfer wajib diisi (tautan bukti atau nomor referensi).", "error");
+    if (!topupProof.startsWith("data:image/")) {
+      return ctx.toast(
+        "Unggah foto/screenshot bukti transfer dulu sebelum mengajukan isi saldo.",
+        "error",
+      );
     }
     setBusy(true);
     const result = await ctx.run(() =>
@@ -4200,7 +4384,7 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                         <span className="block text-sm font-bold">{m.label}</span>
                         <span className="mt-0.5 block text-xs leading-relaxed text-[var(--dim)]">
                           {m.method === "qris"
-                            ? "Gambar QRIS, nama pemilik, dan total pembayaran tampil setelah metode ini dipilih."
+                            ? "Kode QRIS nominal otomatis, nama pemilik, dan total pembayaran tampil setelah metode ini dipilih — tinggal scan, nominalnya sudah terisi."
                             : "Detail tujuan transfer tampil setelah metode ini dipilih."}
                         </span>
                       </span>
@@ -4268,9 +4452,9 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                       <p className="text-sm text-[var(--dim)]">
                         Setelah checkout,{" "}
                         {selected.method === "qris"
-                          ? `scan QRIS di atas dan bayar ${fmtRp(totalPrice)}`
-                          : `transfer ${fmtRp(totalPrice)} ke tujuan di atas`}{" "}
-                        lalu kirim bukti pembayaran pada pesananmu. Admin memverifikasi pembayaran
+                          ? `scan QRIS di atas — nominal ${fmtRp(totalPrice)} sudah terisi otomatis, tinggal bayar`
+                          : `transfer persis ${fmtRp(totalPrice)} ke tujuan di atas`}{" "}
+                        lalu unggah foto bukti pembayaran pada pesananmu. Admin memverifikasi pembayaran
                         sebelum pesanan diproses.
                       </p>
                     </div>
@@ -4321,13 +4505,14 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
               </p>
             ) : (
               <p>
-                Pilih metode pembayaran di bawah — nomor tujuan atau gambar QRIS admin tampil
-                otomatis. Bayar sesuai nominal, lalu kirim bukti pembayarannya di sini.
+                Pilih metode pembayaran di bawah — nomor tujuan atau kode QRIS admin tampil
+                otomatis. Khusus QRIS nominalnya sudah terisi otomatis saat di-scan. Bayar
+                persis sesuai nominal, lalu unggah foto bukti pembayarannya di sini.
               </p>
             )}
             <p className="mt-2 text-[var(--dim)]">
               Isi saldo masih manual (belum ada pembayaran otomatis). Saldo pengiklan bertambah
-              hanya setelah admin menyetujui bukti transfermu.
+              hanya setelah admin menyetujui foto bukti transfermu.
             </p>
           </div>
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
@@ -4399,24 +4584,20 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
               );
             })()}
             <div className="sm:col-span-2">
-              <label htmlFor="topup-proof" className="mb-1.5 block text-sm font-bold">
-                Bukti transfer
-              </label>
-              <input
+              <PaymentProofUpload
                 id="topup-proof"
-                aria-label="Bukti transfer isi saldo"
-                className="input"
+                label="Foto bukti transfer"
+                ariaLabel="Unggah foto bukti transfer isi saldo"
                 value={topupProof}
                 disabled={paymentMethods.length === 0}
-                onChange={(e) => setTopupProof(e.target.value)}
-                placeholder="Tautan bukti transfer atau nomor referensi"
-                {...FIELDS.requestTopup.proof}
+                onChange={setTopupProof}
+                onError={(message) => ctx.toast(message, "error")}
               />
             </div>
           </div>
           <button
             type="submit"
-            disabled={busy || paymentMethods.length === 0 || !topupMethod}
+            disabled={busy || paymentMethods.length === 0 || !topupMethod || !topupProof}
             className="btn-primary mt-5"
           >
             <Wallet size={17} /> {busy ? "Mengirim…" : "Ajukan Isi Saldo"}
@@ -4442,9 +4623,13 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                         : `${t.method === "bank" && t.bankName ? `${t.bankName} · ` : ""}${t.accountNumber} a.n. ${t.accountName}`}
                     </p>
                   )}
-                  <p className="break-all text-xs text-[var(--dim)]">
-                    {fmtDateTime(t.createdAt)} · bukti: {t.proof}
+                  <p className="text-xs text-[var(--dim)]">
+                    {fmtDateTime(t.createdAt)}
                   </p>
+                  <PaymentProofView
+                    proof={t.proof}
+                    alt={`Foto bukti transfer isi saldo ${fmtRp(t.amount)}`}
+                  />
                 </div>
                 <StatusBadge status={t.status} />
               </li>
@@ -4593,7 +4778,7 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                   {order.status === "awaiting_payment" && (
                     <div className="rounded-2xl border border-[var(--border)] p-4">
                       <p className="font-display text-sm font-bold">
-                        Bayar {fmtRp(order.totalPrice)} lalu kirim bukti pembayaran
+                        Bayar {fmtRp(order.totalPrice)} lalu unggah foto bukti pembayaran
                       </p>
                       <div className="mt-3 flex flex-col gap-3">
                         {hasSnapshotDestination ? (
@@ -4668,32 +4853,25 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                           </div>
                         )}
                         <div className={fixedMethod ? "sm:col-span-2" : ""}>
-                          <label
-                            htmlFor={`pay-proof-${order.id}`}
-                            className="mb-1.5 block text-sm font-bold"
-                          >
-                            Bukti pembayaran
-                          </label>
-                          <input
+                          <PaymentProofUpload
                             id={`pay-proof-${order.id}`}
-                            aria-label={`Bukti pembayaran pesanan ${order.orderCode}`}
-                            className="input"
+                            label="Foto bukti pembayaran"
+                            ariaLabel={`Unggah foto bukti pembayaran pesanan ${order.orderCode}`}
                             value={draft.proof}
                             disabled={!canSubmitProof}
-                            onChange={(e) =>
+                            onChange={(proof) =>
                               setProofDrafts((d) => ({
                                 ...d,
-                                [order.id]: { ...draft, proof: e.target.value },
+                                [order.id]: { ...draft, proof },
                               }))
                             }
-                            placeholder="Tautan bukti atau nomor referensi"
-                            {...FIELDS.submitOrderPayment.proof}
+                            onError={(message) => ctx.toast(message, "error")}
                           />
                         </div>
                       </div>
                       <button
                         type="button"
-                        disabled={busy || !canSubmitProof}
+                        disabled={busy || !canSubmitProof || !draft.proof}
                         className="btn-primary mt-4 !px-4 !py-2 text-sm"
                         aria-label={`Kirim bukti pembayaran pesanan ${order.orderCode}`}
                         onClick={() => void submitProof(order)}
@@ -4703,15 +4881,29 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                     </div>
                   )}
                   {order.status === "awaiting_verification" && (
-                    <p className="rounded-xl bg-violet-500/10 px-4 py-3 text-sm font-semibold text-violet-600 dark:text-violet-400">
-                      Bukti pembayaran via {paymentMethodLabel(order.paymentMethod)} sudah
-                      terkirim
-                      {order.paymentSubmittedAt
-                        ? ` (${fmtDateTime(order.paymentSubmittedAt)})`
-                        : ""}
-                      . Pesanan diproses setelah admin memverifikasi pembayaran.
-                    </p>
+                    <div className="rounded-xl bg-violet-500/10 px-4 py-3 text-sm font-semibold text-violet-600 dark:text-violet-400">
+                      <p>
+                        Foto bukti pembayaran via{" "}
+                        {paymentMethodLabel(order.paymentMethod)} sudah terkirim
+                        {order.paymentSubmittedAt
+                          ? ` (${fmtDateTime(order.paymentSubmittedAt)})`
+                          : ""}
+                        . Pesanan diproses setelah admin memverifikasi pembayaran.
+                      </p>
+                      <PaymentProofView
+                        proof={order.paymentProof}
+                        alt={`Foto bukti pembayaran pesanan ${order.orderCode}`}
+                      />
+                    </div>
                   )}
+                  {order.status !== "awaiting_payment" &&
+                    order.status !== "awaiting_verification" &&
+                    order.paymentProof.startsWith("data:image/") && (
+                      <PaymentProofView
+                        proof={order.paymentProof}
+                        alt={`Foto bukti pembayaran pesanan ${order.orderCode}`}
+                      />
+                    )}
                   <OrderHistoryList order={order} />
                 </article>
               );
@@ -5109,13 +5301,24 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
         return ctx.toast("Nama bank wajib diisi sebelum metode Bank diaktifkan.", "error");
       }
     }
+    // QRIS: accountNumber carries the optional QRIS payload string used
+    // for automatic amounts. Reject a malformed payload here (and again
+    // on the server) so buyers never get a broken dynamic QR.
+    const qrisPayload =
+      method.method === "qris" ? draft.accountNumber.replace(/\s+/g, "") : "";
+    if (qrisPayload && !isValidQrisPayload(qrisPayload)) {
+      return ctx.toast(
+        "Kode payload QRIS tidak valid. Kosongkan untuk memakai QRIS bawaan ULTRAMANSHOP, atau tempel payload QRIS yang benar (diawali 000201 dan diakhiri kode CRC 4 karakter).",
+        "error",
+      );
+    }
     setBusy(true);
     const result = await ctx.run(() =>
       api.adminUpdatePaymentMethod({
         token: ctx.token,
         method: method.method as TransferMethod,
         accountName: draft.accountName.trim(),
-        accountNumber: method.method === "qris" ? "" : draft.accountNumber.trim(),
+        accountNumber: method.method === "qris" ? qrisPayload : draft.accountNumber.trim(),
         bankName: method.method === "bank" ? draft.bankName.trim() : "",
         qrImage: method.method === "qris" ? draft.qrImage : "",
         active: draft.active,
@@ -5425,8 +5628,11 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
           Nomor rekening / akun pembayaran kamu. Saat pembeli checkout dan memilih metode
           (DANA, GoPay, OVO, Bank, atau QRIS), nama pemilik, nomor tujuan atau gambar QRIS, dan
           total harga tampil otomatis sesuai metode yang dipilih — pembeli tidak mengetik nomor
-          rekening. QRIS sudah terisi gambar QRIS kamu (ULTRAMANSHOP) dan aktif; kamu bisa
-          mengganti gambarnya atau menonaktifkannya kapan saja di bawah. Metode yang
+          rekening. QRIS sudah terisi gambar QRIS kamu (ULTRAMANSHOP) dan aktif, dan
+          nominalnya terisi otomatis saat pembeli scan — pembeli tidak mengetik jumlah,
+          jadi tidak ada kelebihan/kekurangan bayar. Kamu bisa mengganti gambarnya atau
+          menonaktifkannya kapan saja di bawah; kalau gambar QRIS diganti, isi juga kode
+          payload QRIS barunya supaya nominal otomatisnya tetap ke merchant yang benar. Metode yang
           dinonaktifkan tidak tampil saat checkout. Detail yang tampil tersimpan bersama
           pesanan, jadi perubahan di sini hanya berlaku untuk pesanan baru.
         </p>
@@ -5530,8 +5736,8 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                       />
                       <p className="mt-2 text-xs text-[var(--dim)]">
                         {draft.qrImage.startsWith("data:image/")
-                          ? "Gambar QRIS hasil upload kamu. Pembeli yang memilih QRIS akan scan gambar ini."
-                          : "Gambar QRIS bawaan kamu (ULTRAMANSHOP). Pembeli yang memilih QRIS akan scan gambar ini."}
+                          ? "Gambar QRIS hasil upload kamu. Gambar ini hanya tampil ke pembeli kalau kode payload di bawah kosong/tidak valid; kalau payload terisi, pembeli scan kode QR nominal otomatis dari payload itu."
+                          : "Gambar QRIS bawaan kamu (ULTRAMANSHOP). Pembeli yang memilih QRIS scan kode QR nominal otomatis yang dibuat dari payload QRIS ini, jadi jumlahnya langsung terisi persis total belanja."}
                       </p>
                       <label
                         htmlFor="pay-qris-image"
@@ -5581,6 +5787,29 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                           Pakai gambar QRIS bawaan
                         </button>
                       )}
+                      <label
+                        htmlFor="pay-qris-payload"
+                        className="mb-1.5 mt-4 block text-sm font-bold"
+                      >
+                        Kode payload QRIS (untuk nominal otomatis)
+                      </label>
+                      <textarea
+                        id="pay-qris-payload"
+                        aria-label="Kode payload QRIS untuk nominal otomatis"
+                        className="input !py-2 font-mono text-xs"
+                        rows={3}
+                        value={draft.accountNumber}
+                        onChange={(e) => setDraft({ accountNumber: e.target.value })}
+                        placeholder="Kosongkan untuk QRIS bawaan ULTRAMANSHOP"
+                      />
+                      <p className="mt-1.5 text-xs leading-relaxed text-[var(--dim)]">
+                        Kosong = pakai payload QRIS bawaan ULTRAMANSHOP, nominal pembeli
+                        terisi otomatis. Isi hanya kalau kamu mengganti gambar QRIS di atas:
+                        tempel isi teks kode QR barunya (hasil scan QR dengan aplikasi
+                        pembaca QR, diawali 000201) supaya nominal otomatisnya masuk ke
+                        merchant yang benar. Kalau payload kosong tapi gambar diganti,
+                        pembeli kembali mengetik nominal manual dari gambar statis.
+                      </p>
                     </div>
                   ) : (
                     <div>
@@ -6342,29 +6571,19 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                           · total {fmtRp(order.totalPrice)}
                         </p>
                       )}
-                      <p className="mt-1 break-all text-sm text-[var(--dim)]">
+                      <p className="mt-1 text-sm text-[var(--dim)]">
                         Pembayaran: {paymentMethodLabel(order.paymentMethod)}
-                        {order.paymentProof ? (
-                          <>
-                            {" · bukti: "}
-                            {/^https?:\/\//i.test(order.paymentProof) ? (
-                              <a
-                                href={order.paymentProof}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="font-semibold text-[var(--accent)] hover:underline"
-                              >
-                                {order.paymentProof}
-                              </a>
-                            ) : (
-                              <strong className="text-[var(--text)]">{order.paymentProof}</strong>
-                            )}
-                          </>
-                        ) : null}
+                        {order.paymentSubmittedAt
+                          ? ` · bukti dikirim ${fmtDateTime(order.paymentSubmittedAt)}`
+                          : ""}
                         {order.paymentVerifiedAt
                           ? ` · terverifikasi ${fmtDateTime(order.paymentVerifiedAt)}`
                           : ""}
                       </p>
+                      <PaymentProofView
+                        proof={order.paymentProof}
+                        alt={`Foto bukti pembayaran pesanan ${order.orderCode} sebesar ${fmtRp(order.totalPrice)}`}
+                      />
                       {order.adminNote && (
                         <p className="mt-1 text-sm text-[var(--dim)]">
                           Catatan admin: {order.adminNote}
@@ -6761,16 +6980,10 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                         : `${t.method === "bank" && t.bankName ? `${t.bankName} · ` : ""}${t.accountNumber} a.n. ${t.accountName}`}
                     </p>
                   )}
-                  <p className="break-all text-sm">
-                    Bukti:{" "}
-                    {/^https?:\/\//i.test(t.proof) ? (
-                      <a href={t.proof} target="_blank" rel="noreferrer" className="font-semibold text-[var(--accent)] hover:underline">
-                        {t.proof}
-                      </a>
-                    ) : (
-                      <strong>{t.proof}</strong>
-                    )}
-                  </p>
+                  <PaymentProofView
+                    proof={t.proof}
+                    alt={`Foto bukti transfer isi saldo ${fmtRp(t.amount)} dari ${t.userName}`}
+                  />
                 </div>
                 <div className="flex gap-2">
                   <button
@@ -7191,7 +7404,7 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
             className="input min-h-[90px]"
             value={topupInstructionsInput}
             onChange={(e) => setTopupInstructionsInput(e.target.value)}
-            placeholder="Contoh: Transfer tepat sesuai total harga, lalu kirim tautan/nomor referensi bukti pembayaran."
+            placeholder="Contoh: Transfer tepat sesuai total harga, lalu unggah foto/screenshot bukti pembayaran yang jelas."
             {...FIELDS.adminUpdateTopupInstructions.topupInstructions}
           />
           <p className="mt-2 text-sm text-[var(--dim)]">

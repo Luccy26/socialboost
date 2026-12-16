@@ -742,7 +742,10 @@ const ORDER_STATUS_LABELS: Record<string, string> = {
 // offered to buyers when admin activated it and filled name + number
 // (plus bank name for bank); the exact account shown is snapshotted onto
 // each order/top-up so later edits never rewrite payment history. QRIS is
-// the fifth method: it needs no account number, buyers scan the QR image.
+// the fifth method: buyers scan a QR code whose amount is pre-filled.
+// Its accountNumber column stores the optional QRIS payload string used
+// to build that dynamic-amount QR in the client (empty = bundled
+// ULTRAMANSHOP payload); it is never shown as a number.
 // Until admin saves a QRIS row it defaults to the owner's own QRIS
 // (ULTRAMANSHOP, bundled image in the client) and is active; saving a row
 // lets admin deactivate it, rename the owner, or replace the image.
@@ -778,8 +781,8 @@ type PaymentMethodInfo = z.infer<typeof paymentMethodOut>;
 
 function paymentMethodUsable(info: PaymentMethodInfo): boolean {
   if (!info.active || info.accountName.trim().length === 0) return false;
-  // QRIS is paid by scanning the QR image (bundled default or admin's
-  // replacement), so it needs no account number.
+  // QRIS is paid by scanning the QR code, so it needs no account number
+  // (its accountNumber column optionally holds the QRIS payload).
   if (info.method === "qris") return true;
   return (
     info.accountNumber.trim().length > 0 &&
@@ -809,7 +812,8 @@ async function loadPaymentMethods(db: Db): Promise<PaymentMethodInfo[]> {
         method,
         label: PAYMENT_METHOD_LABELS[method],
         accountName: row.accountName,
-        accountNumber: "",
+        // QRIS payload for dynamic amounts (see client/src/qris.ts).
+        accountNumber: row.accountNumber ?? "",
         bankName: "",
         qrImage: row.qrImage || QR_IMAGE_DEFAULT,
         active: row.active === 1,
@@ -847,6 +851,48 @@ function paymentDestinationText(info: {
   if (info.method === "qris") return `${label} a.n. ${info.accountName}`;
   const bank = info.method === "bank" && info.bankName ? ` ${info.bankName}` : "";
   return `${label}${bank} ${info.accountNumber} a.n. ${info.accountName}`;
+}
+
+// Server-side mirror of the client's QRIS payload check
+// (client/src/qris.ts): EMVCo TLV structure, IDR currency, merchant
+// account + name present, CRC16-CCITT (tag 63) verifies. Admin may only
+// store a payload that passes, so buyers never get a broken dynamic QR.
+function isValidQrisPayload(payload: string): boolean {
+  const clean = payload.trim();
+  if (clean.length < 50 || clean.length > 600) return false;
+  const fields = new Map<string, string>();
+  let i = 0;
+  while (i < clean.length) {
+    if (i + 4 > clean.length) return false;
+    const tag = clean.slice(i, i + 2);
+    const lengthText = clean.slice(i + 2, i + 4);
+    if (!/^\d{2}$/.test(tag) || !/^\d{2}$/.test(lengthText)) return false;
+    const length = Number(lengthText);
+    const value = clean.slice(i + 4, i + 4 + length);
+    if (value.length !== length) return false;
+    fields.set(tag, value);
+    i += 4 + length;
+  }
+  if (fields.get("00") !== "01") return false;
+  const initiation = fields.get("01");
+  if (initiation !== "11" && initiation !== "12") return false;
+  if (fields.get("53") !== "360" || !fields.get("59")) return false;
+  const hasMerchantAccount = [...fields.keys()].some((tag) => {
+    const n = Number(tag);
+    return n >= 26 && n <= 51;
+  });
+  if (!hasMerchantAccount) return false;
+  const crc = fields.get("63");
+  if (!crc || crc.length !== 4 || !clean.endsWith(crc)) return false;
+  let value = 0xffff;
+  const body = clean.slice(0, -4);
+  for (let j = 0; j < body.length; j++) {
+    value ^= body.charCodeAt(j) << 8;
+    for (let bit = 0; bit < 8; bit++) {
+      value = value & 0x8000 ? ((value << 1) ^ 0x1021) & 0xffff : (value << 1) & 0xffff;
+    }
+  }
+  return value.toString(16).toUpperCase().padStart(4, "0") === crc.toUpperCase();
 }
 
 const orderOut = z.object({
@@ -3251,7 +3297,9 @@ export const Actions = {
       token: z.string().max(200),
       method: z.enum(PAYMENT_METHOD_KEYS),
       accountName: z.string().trim().max(100, "Nama pemilik maksimal 100 karakter"),
-      accountNumber: z.string().trim().max(50, "Nomor akun maksimal 50 karakter"),
+      // For QRIS this carries the optional payload string (<=600 chars);
+      // for other methods it is the destination account number.
+      accountNumber: z.string().trim().max(600, "Nomor akun / payload QRIS terlalu panjang"),
       bankName: z.string().trim().max(100, "Nama bank maksimal 100 karakter").default(""),
       // QRIS only: "default" (bundled image) or a replacement image data URL.
       qrImage: z
@@ -3269,8 +3317,21 @@ export const Actions = {
       }
       const label = PAYMENT_METHOD_LABELS[args.method];
       const accountName = args.accountName.trim();
-      // QRIS has no account number/bank name; buyers scan the QR image.
-      const accountNumber = args.method === "qris" ? "" : args.accountNumber.trim();
+      // QRIS has no bank name; its accountNumber column stores the
+      // optional QRIS payload for dynamic amounts (whitespace stripped).
+      const accountNumber =
+        args.method === "qris"
+          ? args.accountNumber.replace(/\s+/g, "")
+          : args.accountNumber.trim();
+      if (
+        args.method === "qris" &&
+        accountNumber &&
+        !isValidQrisPayload(accountNumber)
+      ) {
+        return fail(
+          "Kode payload QRIS tidak valid. Kosongkan untuk memakai QRIS bawaan ULTRAMANSHOP, atau tempel payload QRIS yang benar (diawali 000201 dan diakhiri kode CRC 4 karakter).",
+        );
+      }
       const bankName = args.method === "bank" ? args.bankName.trim() : "";
       let qrImage = "";
       if (args.method === "qris") {
@@ -3283,7 +3344,11 @@ export const Actions = {
         }
         // "" / "default" stores "" = bundled default QRIS image.
       }
-      if (accountNumber && !/^[0-9+\-\s]+$/.test(accountNumber)) {
+      if (
+        args.method !== "qris" &&
+        accountNumber &&
+        !/^[0-9+\-\s]+$/.test(accountNumber)
+      ) {
         return fail(
           `Nomor ${args.method === "bank" ? "rekening" : "akun"} ${label} hanya boleh berisi angka, spasi, tanda hubung, atau +.`,
         );
@@ -3330,7 +3395,9 @@ export const Actions = {
       return ok(
         args.active
           ? args.method === "qris"
-            ? `Metode QRIS aktif. Pembeli yang memilih QRIS akan melihat gambar QRIS a.n. ${accountName} dan total harga yang harus dibayar, lalu tinggal scan dan kirim bukti pembayaran.`
+            ? accountNumber || !qrImage
+              ? `Metode QRIS aktif. Pembeli yang memilih QRIS scan kode QR a.n. ${accountName} dengan nominal yang sudah terisi otomatis persis total belanja, lalu unggah foto bukti pembayaran.`
+              : `Metode QRIS aktif dengan gambar QRIS a.n. ${accountName}. Karena kode payload QRIS kosong, pembeli mengetik nominal manual dari gambar statis — isi payload-nya agar nominal terisi otomatis.`
             : `Metode ${label} aktif. Pembeli yang memilih ${label} akan melihat tujuan ${paymentDestinationText({ method: args.method, accountName, accountNumber, bankName })}.`
           : `Metode ${label} disimpan dan dinonaktifkan. Metode ini tidak tampil saat checkout.`,
       );
@@ -3825,7 +3892,7 @@ export const Actions = {
 
   requestTopup: defineAction({
     description:
-      "Advertiser: requests a manual balance top-up with transfer proof; credited only after admin approval.",
+      "Advertiser: requests a manual balance top-up with an uploaded photo/screenshot of the transfer proof; credited only after admin approval.",
     request: z.object({
       token: z.string().max(200),
       amount: z
@@ -3834,17 +3901,24 @@ export const Actions = {
         .min(10000, "Isi saldo minimal Rp10.000")
         .max(100000000, "Isi saldo maksimal Rp100.000.000"),
       method: z.enum(["dana", "ovo", "gopay", "bank", "qris"]),
+      // Payment proof is a photo/screenshot upload (data URL, downscaled
+      // in the browser) — never a typed reference or link.
       proof: z
         .string()
         .trim()
-        .min(5, "Bukti transfer wajib diisi (tautan bukti atau nomor referensi)")
-        .max(500),
+        .min(100, "Unggah foto/screenshot bukti transfer dulu")
+        .max(PROOF_IMAGE_MAX_CHARS, "Foto bukti transfer terlalu besar. Gunakan screenshot yang lebih kecil."),
     }),
     response: resultOut,
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await authUser(db, args.token);
       if (!user) return fail("Sesi berakhir. Silakan masuk lagi.");
+      if (!PROOF_IMAGE_DATA_URL.test(args.proof)) {
+        return fail(
+          "Bukti transfer harus berupa unggahan foto/screenshot pembayaran (PNG, JPG, atau WebP), bukan teks atau tautan.",
+        );
+      }
       const destination = await usablePaymentMethod(db, args.method);
       if (!destination) {
         return fail(
@@ -3889,7 +3963,7 @@ export const Actions = {
         `Pengajuan isi saldo pengiklan Rp${args.amount.toLocaleString("id-ID")} menunggu persetujuan admin.`,
       );
       ctx.invalidateQueries();
-      return ok("Pengajuan isi saldo terkirim. Saldo pengiklan bertambah setelah admin menyetujui bukti transfermu.");
+      return ok("Pengajuan isi saldo terkirim. Saldo pengiklan bertambah setelah admin menyetujui foto bukti transfermu.");
     },
   }),
 
@@ -4133,35 +4207,42 @@ export const Actions = {
         payFromBalance ? "Pembayaran berhasil" : "Pesanan dibuat",
         payFromBalance
           ? `Pesanan ${orderCode} (${service.name} × ${args.quantity.toLocaleString("id-ID")}) dibayar dari saldo pengiklan dan menunggu diproses admin.`
-          : `Pesanan ${orderCode} (${service.name} × ${args.quantity.toLocaleString("id-ID")}) menunggu pembayaran Rp${totalPrice.toLocaleString("id-ID")} ke ${destination ? paymentDestinationText(destination) : ""}. Bayar lalu kirim bukti pembayaran di halaman Kampanye.`,
+          : `Pesanan ${orderCode} (${service.name} × ${args.quantity.toLocaleString("id-ID")}) menunggu pembayaran Rp${totalPrice.toLocaleString("id-ID")} ke ${destination ? paymentDestinationText(destination) : ""}. Bayar lalu unggah foto bukti pembayaran di halaman Kampanye.`,
       );
       ctx.invalidateQueries();
       return ok(
         payFromBalance
           ? `Pesanan ${orderCode} berhasil dibuat dan dibayar dari saldo pengiklan. Status: Pembayaran Berhasil, menunggu diproses admin.`
-          : `Pesanan ${orderCode} berhasil dibuat. Status: Menunggu Pembayaran. Bayar Rp${totalPrice.toLocaleString("id-ID")} ke ${destination ? paymentDestinationText(destination) : ""} lalu kirim bukti pembayaran pada pesananmu di bawah.`,
+          : `Pesanan ${orderCode} berhasil dibuat. Status: Menunggu Pembayaran. Bayar Rp${totalPrice.toLocaleString("id-ID")} ke ${destination ? paymentDestinationText(destination) : ""} lalu unggah foto bukti pembayaran pada pesananmu di bawah.`,
       );
     },
   }),
 
   submitOrderPayment: defineAction({
     description:
-      "Buyer: submits manual transfer proof for an unpaid order; moves it to awaiting admin verification.",
+      "Buyer: submits an uploaded photo/screenshot of the manual payment proof for an unpaid order; moves it to awaiting admin verification.",
     request: z.object({
       token: z.string().max(200),
       orderId: z.number().int().positive(),
       method: z.enum(["dana", "ovo", "gopay", "bank", "qris"]),
+      // Payment proof is a photo/screenshot upload (data URL, downscaled
+      // in the browser) — never a typed reference or link.
       proof: z
         .string()
         .trim()
-        .min(5, "Bukti pembayaran wajib diisi (tautan bukti atau nomor referensi)")
-        .max(500),
+        .min(100, "Unggah foto/screenshot bukti pembayaran dulu")
+        .max(PROOF_IMAGE_MAX_CHARS, "Foto bukti pembayaran terlalu besar. Gunakan screenshot yang lebih kecil."),
     }),
     response: resultOut,
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const user = await authUser(db, args.token);
       if (!user) return fail("Sesi berakhir. Silakan masuk lagi.");
+      if (!PROOF_IMAGE_DATA_URL.test(args.proof)) {
+        return fail(
+          "Bukti pembayaran harus berupa unggahan foto/screenshot pembayaran (PNG, JPG, atau WebP), bukan teks atau tautan.",
+        );
+      }
       const rows = await db
         .select()
         .from(schema.orders)
@@ -4199,7 +4280,7 @@ export const Actions = {
       if (order.paymentMethod && order.paymentMethod !== "balance") {
         if (args.method !== order.paymentMethod) {
           return fail(
-            `Pesanan ini memakai metode ${PAYMENT_METHOD_LABELS[order.paymentMethod as PaymentMethodKey] ?? order.paymentMethod.toUpperCase()}. Kirim bukti pembayaran untuk metode tersebut.`,
+            `Pesanan ini memakai metode ${PAYMENT_METHOD_LABELS[order.paymentMethod as PaymentMethodKey] ?? order.paymentMethod.toUpperCase()}. Unggah foto bukti pembayaran untuk metode tersebut.`,
           );
         }
         if (!snapshotComplete) {
@@ -4423,7 +4504,7 @@ export const Actions = {
         db,
         order.userId,
         "Bukti pembayaran ditolak",
-        `Bukti pembayaran pesanan ${order.orderCode} belum valid${args.note ? `: ${args.note}` : ""}. Silakan transfer dan kirim bukti yang benar.`,
+        `Bukti pembayaran pesanan ${order.orderCode} belum valid${args.note ? `: ${args.note}` : ""}. Silakan transfer dan unggah foto bukti yang benar.`,
       );
       ctx.invalidateQueries();
       return ok(

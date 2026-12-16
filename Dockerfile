@@ -48,6 +48,8 @@ RUN set -eu; \
   cp_flat theme.css client/src/theme.css; \
   cp_flat globals.d.ts client/src/globals.d.ts; \
   cp_flat qris-ultramanshop.png client/src/assets/qris-ultramanshop.png; \
+  cp_flat qris.ts client/src/qris.ts; \
+  cp_flat qrcode-generator.ts client/src/qrcode-generator.ts; \
   cp_flat index.html client/index.html; \
   cp_flat build.mjs client/build.mjs; \
   cp_flat actions.ts server/src/actions.ts; \
