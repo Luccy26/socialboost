@@ -14,6 +14,11 @@
 //                      RAILWAY_PUBLIC_DOMAIN (Railway) or RENDER_EXTERNAL_URL
 //                      (Render) is used to activate referral links automatically.
 //   NODE_ENV           "production" enables fail-fast env checks.
+//   BREVO_API_KEY      optional; with BREVO_SENDER_EMAIL enables automatic
+//   BREVO_SENDER_EMAIL email verification links sent via Brevo. The sender
+//                      address must be a verified sender in Brevo. When
+//                      either is missing, registration still works and
+//                      verification falls back to manual admin approval.
 //
 // A sqlite build (STANDALONE_DB=sqlite, see build.ts) exists only for local
 // smoke tests; DATABASE_URL then is a file path. Never deploy that variant:
@@ -61,6 +66,9 @@ const PG_DDL = [
      total_earned BIGINT NOT NULL DEFAULT 0, xp INTEGER NOT NULL DEFAULT 0,
      status TEXT NOT NULL DEFAULT 'active',
      email_verified INTEGER NOT NULL DEFAULT 0,
+     email_verify_token_hash TEXT NOT NULL DEFAULT '',
+     email_verify_expires_at BIGINT NOT NULL DEFAULT 0,
+     email_verify_sent_at BIGINT NOT NULL DEFAULT 0,
      referral_bonus_paid INTEGER NOT NULL DEFAULT 0,
      failed_logins INTEGER NOT NULL DEFAULT 0,
      locked_until BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL)`,
@@ -355,6 +363,11 @@ async function initialize(): Promise<void> {
     // Admin-set worker quota per task; 0 = unlimited, so every existing
     // task keeps working unchanged until admin sets a quota.
     ["tasks", "quota INTEGER NOT NULL DEFAULT 0"],
+    // Automatic email verification via Brevo: only the token hash, its
+    // expiry, and the last-send timestamp (resend cooldown) are stored.
+    ["users", "email_verify_token_hash TEXT NOT NULL DEFAULT ''"],
+    ["users", "email_verify_expires_at BIGINT NOT NULL DEFAULT 0"],
+    ["users", "email_verify_sent_at BIGINT NOT NULL DEFAULT 0"],
   ];
   for (const [table, column] of extraColumns) {
     const definition =

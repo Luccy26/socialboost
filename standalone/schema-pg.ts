@@ -21,8 +21,11 @@ export const users = pgTable("users", {
   totalEarned: money("total_earned").notNull().default(0),
   xp: integer("xp").notNull().default(0),
   status: text("status", { enum: ["active", "suspended"] }).notNull().default("active"),
-  // Mirrors server/src/schema.ts: manual admin email verification.
+  // Mirrors server/src/schema.ts: Brevo email verification + manual fallback.
   emailVerified: integer("email_verified").notNull().default(0),
+  emailVerifyTokenHash: text("email_verify_token_hash").notNull().default(""),
+  emailVerifyExpiresAt: epochMs("email_verify_expires_at").notNull().default(0),
+  emailVerifySentAt: epochMs("email_verify_sent_at").notNull().default(0),
   referralBonusPaid: integer("referral_bonus_paid").notNull().default(0),
   failedLogins: integer("failed_logins").notNull().default(0),
   lockedUntil: epochMs("locked_until").notNull().default(0),

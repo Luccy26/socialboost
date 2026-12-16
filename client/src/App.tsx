@@ -158,6 +158,22 @@ function incomingReferralCode(): string {
   }
 }
 
+// Reads an email-verification token from ?verify=TOKEN (the link Brevo
+// emails on registration). The App verifies it once on load, then strips
+// it from the address bar so it is not reused or shared by accident.
+function incomingVerifyToken(): string {
+  try {
+    const fromSearch = new URLSearchParams(window.location.search).get("verify");
+    const hash = window.location.hash.replace(/^#\/?/, "");
+    const fromHash = new URLSearchParams(
+      hash.includes("?") ? hash.slice(hash.indexOf("?") + 1) : hash,
+    ).get("verify");
+    return (fromSearch ?? fromHash ?? "").trim().slice(0, 200);
+  } catch {
+    return "";
+  }
+}
+
 function levelOf(xp: number): { level: number; into: number; span: number; pct: number } {
   const level = Math.floor(Math.sqrt(xp / 100)) + 1;
   const floorXp = (level - 1) * (level - 1) * 100;
@@ -512,12 +528,23 @@ function EmailUnverifiedBanner({ ctx }: { ctx: Ctx }) {
       </p>
       <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
         Email <strong className="text-[var(--text)]">{ctx.user.email}</strong> belum
-        terverifikasi admin. Akun yang belum terverifikasi tidak bisa mengerjakan
-        tugas dan tidak bisa menarik saldo. Minta admin memverifikasi email kamu
-        lewat halaman Dukungan atau Telegram resmi SocialBoost.
+        terverifikasi. Akun yang belum terverifikasi tidak bisa mengerjakan
+        tugas dan tidak bisa menarik saldo. Klik tautan verifikasi yang kami
+        kirim ke email kamu (cek juga folder spam/promosi), atau kirim ulang
+        emailnya. Jika tetap gagal, minta admin memverifikasi lewat halaman
+        Dukungan atau Telegram resmi SocialBoost.
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" onClick={() => ctx.go("support")} className="btn-primary !px-4 !py-2 text-sm">
+        <button
+          type="button"
+          onClick={() =>
+            ctx.run(() => api.resendVerificationEmail({ token: ctx.token }))
+          }
+          className="btn-primary !px-4 !py-2 text-sm"
+        >
+          Kirim Ulang Email Verifikasi
+        </button>
+        <button type="button" onClick={() => ctx.go("support")} className="btn-ghost !px-4 !py-2 text-sm">
           Minta Verifikasi di Dukungan
         </button>
         <TelegramSupportButton url={ctx.state.settings.supportTelegramUrl} />
@@ -7952,6 +7979,7 @@ export function App() {
     }
   });
   const [inviteRef] = useState<string>(() => incomingReferralCode());
+  const [verifyToken] = useState<string>(() => incomingVerifyToken());
   // Arriving through a referral link goes straight to registration with the
   // inviter's code prefilled.
   const [page, setPage] = useState<Page>(() =>
@@ -7983,6 +8011,35 @@ export function App() {
   });
   const state = stateQuery.data;
   const user = state?.user ?? null;
+
+  // Arriving from the Brevo verification email (?verify=TOKEN): verify
+  // once, show the result, strip the token from the URL, and send the
+  // visitor to login (or refresh state when already signed in).
+  const verifyHandled = useRef(false);
+  useEffect(() => {
+    if (!verifyToken || verifyHandled.current) return;
+    verifyHandled.current = true;
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("verify");
+      window.history.replaceState(null, "", url.toString());
+    } catch {
+      /* ignore */
+    }
+    void (async () => {
+      try {
+        const result = await api.verifyEmail({ token: verifyToken });
+        toast(result.message, result.success ? "success" : "error");
+        if (result.success && !token) setPage("login");
+        await queryClient.invalidateQueries({
+          queryKey: ["socialboost-state"],
+        });
+      } catch {
+        toast("Verifikasi email gagal. Coba lagi sebentar.", "error");
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [verifyToken]);
 
   // Invalid/expired token: clear it and fall back to landing.
   useEffect(() => {

@@ -15,11 +15,16 @@ export const users = sqliteTable("users", {
   totalEarned: integer("total_earned").notNull().default(0),
   xp: integer("xp").notNull().default(0),
   status: text("status", { enum: ["active", "suspended"] }).notNull().default("active"),
-  // Email verification: there is no email service, so a new account starts
-  // unverified (0) and an admin verifies it manually in Panel Admin.
+  // Email verification: a new account starts unverified (0). When Brevo is
+  // configured (BREVO_API_KEY + BREVO_SENDER_EMAIL) registration emails a
+  // verification link; only the token's SHA-256 hash + expiry are stored.
+  // Without Brevo, an admin verifies manually in Panel Admin (fallback).
   // Unverified accounts cannot start tasks or withdraw. Accounts that
   // existed before this column were grandfathered as verified (migration).
   emailVerified: integer("email_verified").notNull().default(0),
+  emailVerifyTokenHash: text("email_verify_token_hash").notNull().default(""),
+  emailVerifyExpiresAt: integer("email_verify_expires_at").notNull().default(0),
+  emailVerifySentAt: integer("email_verify_sent_at").notNull().default(0),
   referralBonusPaid: integer("referral_bonus_paid").notNull().default(0),
   failedLogins: integer("failed_logins").notNull().default(0),
   lockedUntil: integer("locked_until").notNull().default(0),

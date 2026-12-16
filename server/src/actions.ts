@@ -12,7 +12,7 @@ const REFERRAL_BONUS = 500;
 // saved earlier says.
 const MAX_ORDER_QUANTITY = 10000;
 const EMAIL_UNVERIFIED_MESSAGE =
-  "Email belum terverifikasi. Akun yang belum terverifikasi tidak bisa mengerjakan tugas dan tidak bisa menarik saldo. Minta admin memverifikasi email kamu lewat halaman Dukungan atau Telegram resmi SocialBoost.";
+  "Email belum terverifikasi. Akun yang belum terverifikasi tidak bisa mengerjakan tugas dan tidak bisa menarik saldo. Klik tautan verifikasi yang dikirim ke email kamu, atau kirim ulang dari banner di dashboard. Jika tetap gagal, minta admin memverifikasi lewat halaman Dukungan atau Telegram resmi SocialBoost.";
 
 type Db = SpaceDb<typeof schema>;
 
@@ -253,6 +253,107 @@ async function notifyAdmins(
 function emailVerified(user: typeof schema.users.$inferSelect): boolean {
   return user.role === "admin" || user.emailVerified === 1;
 }
+// ------------------------------------------------- automatic email verify
+// When BREVO_API_KEY and BREVO_SENDER_EMAIL are set (Railway env vars),
+// registration emails a verification link through Brevo's transactional
+// API. Only the token's SHA-256 hash + expiry are stored, never the token
+// itself. When the env vars are missing (or sending fails), registration
+// still succeeds and verification falls back to manual admin approval in
+// Panel Admin, exactly as before.
+const EMAIL_VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
+const EMAIL_VERIFY_RESEND_COOLDOWN_MS = 60 * 1000;
+
+function brevoConfig(): { apiKey: string; senderEmail: string } | null {
+  const env =
+    typeof process !== "undefined" && process.env ? process.env : {};
+  const apiKey = (env.BREVO_API_KEY ?? "").trim();
+  const senderEmail = (env.BREVO_SENDER_EMAIL ?? "").trim();
+  if (!apiKey || !senderEmail) return null;
+  return { apiKey, senderEmail };
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const buf = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return toHex(new Uint8Array(buf));
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+// Issues a fresh verification token for the user and emails the link via
+// Brevo. Returns true only when Brevo accepted the email. A new token
+// replaces any previous one, so old links stop working after a resend.
+async function sendVerificationEmail(
+  db: Db,
+  user: typeof schema.users.$inferSelect,
+): Promise<boolean> {
+  const config = brevoConfig();
+  if (!config) return false;
+  const settings = await getSettingsRow(db);
+  const base = (settings?.publicBaseUrl ?? "").replace(/\/+$/, "");
+  if (!base) {
+    console.error(
+      "[socialboost] Email verifikasi tidak terkirim: publicBaseUrl belum diatur.",
+    );
+    return false;
+  }
+  const token = randomToken();
+  const now = Date.now();
+  await db
+    .update(schema.users)
+    .set({
+      emailVerifyTokenHash: await sha256Hex(token),
+      emailVerifyExpiresAt: now + EMAIL_VERIFY_TTL_MS,
+      emailVerifySentAt: now,
+    })
+    .where(eq(schema.users.id, user.id));
+  const link = `${base}/?verify=${token}`;
+  try {
+    const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "api-key": config.apiKey,
+        "Content-Type": "application/json",
+        accept: "application/json",
+      },
+      body: JSON.stringify({
+        sender: { name: "SocialBoost", email: config.senderEmail },
+        to: [{ email: user.email, name: user.name }],
+        subject: "Verifikasi email SocialBoost kamu",
+        htmlContent:
+          `<p>Halo ${escapeHtml(user.name)},</p>` +
+          `<p>Terima kasih sudah mendaftar di SocialBoost. Klik tombol di bawah untuk memverifikasi email kamu:</p>` +
+          `<p><a href="${link}" style="display:inline-block;padding:12px 24px;background:#f72585;color:#ffffff;border-radius:12px;text-decoration:none;font-weight:bold">Verifikasi Email</a></p>` +
+          `<p>Atau buka tautan ini: <a href="${link}">${link}</a></p>` +
+          `<p>Tautan berlaku 24 jam. Jika kamu tidak merasa mendaftar di SocialBoost, abaikan email ini.</p>`,
+        textContent:
+          `Halo ${user.name},\n\n` +
+          `Terima kasih sudah mendaftar di SocialBoost. Buka tautan berikut untuk memverifikasi email kamu:\n${link}\n\n` +
+          `Tautan berlaku 24 jam. Jika kamu tidak merasa mendaftar di SocialBoost, abaikan email ini.`,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) {
+      console.error(
+        `[socialboost] Brevo menolak email verifikasi (HTTP ${response.status}).`,
+      );
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.error("[socialboost] Gagal mengirim email verifikasi via Brevo.", error);
+    return false;
+  }
+}
+
 
 // -------------------------------------------------------- linked accounts
 // Workers must link their own account per platform (Instagram, TikTok,
@@ -2008,8 +2109,8 @@ export const Actions = {
             passwordHash,
             salt,
             role,
-            // First account (admin) is verified; everyone else waits for
-            // manual admin email verification (no email service).
+            // First account (admin) is verified; everyone else verifies
+            // via the Brevo email link, or manually by admin as fallback.
             emailVerified: role === "admin" ? 1 : 0,
             referralCode: code,
             referredBy,
@@ -2027,6 +2128,10 @@ export const Actions = {
         return fail("Email sudah terdaftar. Silakan masuk.");
       }
       if (!user) return fail("Pendaftaran gagal, coba lagi.");
+      // Automatic verification email via Brevo when configured; false
+      // means the manual admin fallback applies (registration unaffected).
+      const verificationEmailSent =
+        role === "admin" ? false : await sendVerificationEmail(db, user);
       const token = randomToken();
       await db.insert(schema.sessions).values({ token, userId: user.id, createdAt: Date.now() });
       await notify(
@@ -2035,9 +2140,11 @@ export const Actions = {
         "Selamat datang di SocialBoost",
         role === "admin"
           ? "Akun admin kamu aktif."
-          : "Email belum terverifikasi. Kamu belum bisa mengerjakan tugas atau menarik saldo sampai admin memverifikasi email kamu. Minta verifikasi lewat halaman Dukungan atau Telegram resmi SocialBoost.",
+          : verificationEmailSent
+            ? "Kami mengirim tautan verifikasi ke email kamu. Klik tautan itu (berlaku 24 jam) agar bisa mengerjakan tugas dan menarik saldo. Cek juga folder spam/promosi."
+            : "Email belum terverifikasi. Kamu belum bisa mengerjakan tugas atau menarik saldo sampai admin memverifikasi email kamu. Minta verifikasi lewat halaman Dukungan atau Telegram resmi SocialBoost.",
       );
-      if (role !== "admin") {
+      if (role !== "admin" && !verificationEmailSent) {
         await notifyAdmins(
           db,
           user.id,
@@ -2052,8 +2159,98 @@ export const Actions = {
       return ok(
         role === "admin"
           ? "Akun berhasil dibuat. Selamat datang di SocialBoost!"
-          : "Akun berhasil dibuat. Email belum terverifikasi — minta admin memverifikasi email kamu lewat Dukungan/Telegram sebelum mengerjakan tugas atau menarik saldo.",
+          : verificationEmailSent
+            ? "Akun berhasil dibuat. Tautan verifikasi sudah dikirim ke email kamu — klik tautan itu agar bisa mengerjakan tugas dan menarik saldo."
+            : "Akun berhasil dibuat. Email belum terverifikasi — minta admin memverifikasi email kamu lewat Dukungan/Telegram sebelum mengerjakan tugas atau menarik saldo.",
         token,
+        toUserOut(user),
+      );
+    },
+  }),
+
+  verifyEmail: defineAction({
+    description:
+      "Verifies an email address from the Brevo verification link token.",
+    request: z.object({
+      token: z.string().trim().min(10).max(200),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const hash = await sha256Hex(args.token);
+      const rows = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.emailVerifyTokenHash, hash))
+        .limit(1);
+      const user = rows[0];
+      if (!user) {
+        return fail(
+          "Tautan verifikasi tidak valid atau sudah dipakai. Jika email kamu belum terverifikasi, masuk lalu kirim ulang email verifikasi dari dashboard.",
+        );
+      }
+      if (user.emailVerifyExpiresAt < Date.now()) {
+        return fail(
+          "Tautan verifikasi sudah kedaluwarsa (berlaku 24 jam). Masuk ke akun kamu lalu kirim ulang email verifikasi dari dashboard.",
+        );
+      }
+      await db
+        .update(schema.users)
+        .set({
+          emailVerified: 1,
+          emailVerifyTokenHash: "",
+          emailVerifyExpiresAt: 0,
+        })
+        .where(eq(schema.users.id, user.id));
+      await notify(
+        db,
+        user.id,
+        "Email terverifikasi",
+        "Email kamu sudah terverifikasi. Sekarang kamu bisa mengerjakan tugas dan menarik saldo.",
+      );
+      ctx.invalidateQueries();
+      return ok(
+        "Email berhasil diverifikasi! Silakan masuk untuk mulai mengerjakan tugas.",
+      );
+    },
+  }),
+
+  resendVerificationEmail: defineAction({
+    description:
+      "Resends the Brevo verification email to the signed-in unverified user.",
+    request: z.object({
+      token: z.string().max(200),
+    }),
+    response: resultOut,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const user = await authUser(db, args.token);
+      if (!user) return fail("Sesi tidak valid. Silakan masuk lagi.");
+      if (emailVerified(user)) {
+        return ok("Email kamu sudah terverifikasi.", "", toUserOut(user));
+      }
+      if (!brevoConfig()) {
+        return fail(
+          "Verifikasi email otomatis belum aktif. Minta admin memverifikasi email kamu lewat halaman Dukungan atau Telegram resmi SocialBoost.",
+        );
+      }
+      const waitMs =
+        user.emailVerifySentAt + EMAIL_VERIFY_RESEND_COOLDOWN_MS - Date.now();
+      if (waitMs > 0) {
+        return fail(
+          `Tunggu ${Math.ceil(waitMs / 1000)} detik lagi sebelum mengirim ulang email verifikasi.`,
+        );
+      }
+      const sent = await sendVerificationEmail(db, user);
+      if (!sent) {
+        return fail(
+          "Email verifikasi gagal dikirim. Coba lagi sebentar, atau minta admin memverifikasi lewat Dukungan/Telegram.",
+        );
+      }
+      ctx.invalidateQueries();
+      return ok(
+        "Email verifikasi terkirim. Cek kotak masuk (dan folder spam/promosi), lalu klik tautannya.",
+        "",
         toUserOut(user),
       );
     },
@@ -3177,6 +3374,10 @@ export const Actions = {
               : args.emailVerified
                 ? 1
                 : 0,
+          // Manual verification supersedes any pending email link.
+          ...(args.emailVerified === true
+            ? { emailVerifyTokenHash: "", emailVerifyExpiresAt: 0 }
+            : {}),
         })
         .where(eq(schema.users.id, target.id));
       if (args.status === "suspended") {
