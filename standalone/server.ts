@@ -71,7 +71,8 @@ const PG_DDL = [
      description TEXT NOT NULL, reward BIGINT NOT NULL,
      est_minutes INTEGER NOT NULL DEFAULT 2, target_url TEXT NOT NULL DEFAULT '',
      proof_hint TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
-     popular INTEGER NOT NULL DEFAULT 0, campaign_id INTEGER, order_id INTEGER,
+     popular INTEGER NOT NULL DEFAULT 0, quota INTEGER NOT NULL DEFAULT 0,
+     campaign_id INTEGER, order_id INTEGER,
      created_at BIGINT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS completions (
      id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL, task_id INTEGER NOT NULL,
@@ -351,6 +352,9 @@ async function initialize(): Promise<void> {
     ["settings", "email_verification_seeded INTEGER NOT NULL DEFAULT 0"],
     ["withdrawals", "transfer_proof TEXT NOT NULL DEFAULT ''"],
     ["tasks", "order_id INTEGER"],
+    // Admin-set worker quota per task; 0 = unlimited, so every existing
+    // task keeps working unchanged until admin sets a quota.
+    ["tasks", "quota INTEGER NOT NULL DEFAULT 0"],
   ];
   for (const [table, column] of extraColumns) {
     const definition =

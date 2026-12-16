@@ -45,6 +45,12 @@ export const tasks = sqliteTable("tasks", {
   proofHint: text("proof_hint").notNull().default(""),
   active: integer("active").notNull().default(1),
   popular: integer("popular").notNull().default(0),
+  // Admin-set worker quota: max submissions counted in Pending
+  // ("submitted") + Approved status. 0 = unlimited (all tasks that
+  // existed before this column, and campaign/order tasks, whose quota
+  // comes from the campaign/order quantity instead). A rejected
+  // submission frees its slot again.
+  quota: integer("quota").notNull().default(0),
   // Set when the task was auto-created by an advertiser campaign.
   campaignId: integer("campaign_id"),
   // Set when admin assigned a paid advertiser order to workers as this

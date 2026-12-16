@@ -48,6 +48,8 @@ export const tasks = pgTable("tasks", {
   proofHint: text("proof_hint").notNull().default(""),
   active: integer("active").notNull().default(1),
   popular: integer("popular").notNull().default(0),
+  // Admin-set worker quota (0 = unlimited); mirrors server/src/schema.ts.
+  quota: integer("quota").notNull().default(0),
   campaignId: integer("campaign_id"),
   orderId: integer("order_id"),
   createdAt: epochMs("created_at").notNull(),

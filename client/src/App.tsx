@@ -572,6 +572,10 @@ function TaskCard({ ctx, task }: { ctx: Ctx; task: Task }) {
     !activeLinkedAccount(ctx.state, task.platform);
   const linkPending =
     needsLink && latestLinkedAccount(ctx.state, task.platform)?.status === "pending";
+  // Quota full (admin-set quota, or campaign/order quantity): workers who
+  // have not started yet cannot start; own in-progress/submitted work
+  // stays reachable through the status buttons below.
+  const quotaFull = task.quotaLeft !== null && task.quotaLeft <= 0;
   return (
     <article className="card fade-up flex flex-col gap-3 p-5 transition hover:-translate-y-0.5 hover:shadow-xl">
       <div className="flex items-start justify-between gap-3">
@@ -600,6 +604,18 @@ function TaskCard({ ctx, task }: { ctx: Ctx; task: Task }) {
               {task.quotaLeft !== null ? ` · sisa ${task.quotaLeft}` : ""}
             </span>
           )}
+          {task.campaignId === null && task.orderId === null && task.quota > 0 && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                quotaFull
+                  ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                  : "bg-[var(--soft)] text-[var(--accent)]"
+              }`}
+            >
+              <Users size={11} />{" "}
+              {quotaFull ? "Kuota penuh" : `Sisa kuota: ${task.quotaLeft ?? task.quota}`}
+            </span>
+          )}
         </div>
       </div>
       <div className="flex-1">
@@ -625,6 +641,10 @@ function TaskCard({ ctx, task }: { ctx: Ctx; task: Task }) {
           <button type="button" onClick={() => ctx.openTask(task)} className="btn-primary !px-3.5 !py-2 text-sm">
             Lanjutkan
           </button>
+        ) : quotaFull ? (
+          <span className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/15 px-3.5 py-2 text-sm font-bold text-rose-600 dark:text-rose-400">
+            <Users size={15} /> Kuota Penuh
+          </span>
         ) : ctx.user && !ctx.user.emailVerified ? (
           <span className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500/15 px-3.5 py-2 text-sm font-bold text-amber-600 dark:text-amber-400">
             <Mail size={15} /> Email belum terverifikasi
@@ -4834,10 +4854,14 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
   const [estMinutes, setEstMinutes] = useState("2");
   const [targetUrl, setTargetUrl] = useState("");
   const [proofHint, setProofHint] = useState("");
+  const [quota, setQuota] = useState("");
   const [popular, setPopular] = useState(false);
   const [busy, setBusy] = useState(false);
   const [drafts, setDrafts] = useState<
-    Record<number, { title: string; reward: string; url: string; active: boolean; popular: boolean }>
+    Record<
+      number,
+      { title: string; reward: string; url: string; quota: string; active: boolean; popular: boolean }
+    >
   >({});
   const [minInput, setMinInput] = useState<string>(() => String(ctx.state.settings.minWithdraw));
   const [publicUrlInput, setPublicUrlInput] = useState<string>(() => ctx.state.settings.publicBaseUrl);
@@ -4941,6 +4965,7 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
         targetUrl: targetUrl.trim(),
         proofHint: proofHint.trim(),
         popular,
+        quota: Number(quota) || 0,
       }),
     );
     setBusy(false);
@@ -4949,6 +4974,7 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
       setDescription("");
       setTargetUrl("");
       setProofHint("");
+      setQuota("");
       setPopular(false);
     }
   }
@@ -4959,6 +4985,7 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
         title: task.title,
         reward: String(task.reward),
         url: task.targetUrl,
+        quota: task.quota > 0 ? String(task.quota) : "",
         active: task.active === 1,
         popular: task.popular === 1,
       }
@@ -7246,6 +7273,13 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
             <label htmlFor="admin-proof" className="mb-1.5 block text-sm font-bold">Petunjuk bukti</label>
             <input id="admin-proof" className="input" value={proofHint} onChange={(e) => setProofHint(e.target.value)} placeholder="Contoh: Username Instagram kamu" {...FIELDS.adminCreateTask.proofHint} />
           </div>
+          <div>
+            <label htmlFor="admin-quota" className="mb-1.5 block text-sm font-bold">Kuota pekerja (opsional)</label>
+            <input id="admin-quota" {...FIELDS.adminCreateTask.quota} type="text" inputMode="numeric" className="input" value={quota} onChange={(e) => setQuota(e.target.value.replace(/[^0-9]/g, ""))} placeholder="Kosong = tanpa batas" />
+            <p className="mt-1.5 text-xs text-[var(--dim)]">
+              Maksimal pekerja yang buktinya Pending + Approved. Contoh: 50. Bukti yang ditolak membebaskan satu slot.
+            </p>
+          </div>
         </div>
         <label className="mt-4 flex cursor-pointer items-center gap-2.5 text-sm font-semibold">
           <input type="checkbox" checked={popular} onChange={(e) => setPopular(e.target.checked)} className="h-5 w-5 accent-[#f72585]" />
@@ -7283,7 +7317,11 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                       {meta.label} · {fmtRp(task.reward)} · {task.active ? "Aktif" : "Nonaktif"}
                       {task.campaignId !== null
                         ? ` · tugas kampanye #${task.campaignId}${task.quotaLeft !== null ? ` · sisa kuota ${task.quotaLeft}` : ""} (kelola lewat kampanye)`
-                        : ""}
+                        : task.orderId !== null
+                          ? ` · tugas pesanan pengiklan${task.quotaLeft !== null ? ` · sisa kuota ${task.quotaLeft}` : ""} (kelola lewat pesanan)`
+                          : task.quota > 0
+                            ? ` · kuota ${task.quota} pekerja · sisa kuota ${task.quotaLeft ?? 0}`
+                            : " · tanpa batas kuota"}
                     </p>
                   </div>
                 </div>
@@ -7311,6 +7349,17 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                     onChange={(e) => setDrafts((d) => ({ ...d, [task.id]: { ...draftFor(task), url: e.target.value } }))}
                     placeholder="https://tautan-tugas…"
                     {...FIELDS.adminUpdateTask.targetUrl}
+                  />
+                  <input
+                    aria-label={`Kuota pekerja tugas ${task.title} (kosong = tanpa batas)`}
+                    title="Kuota pekerja — kosong/0 = tanpa batas"
+                    {...FIELDS.adminUpdateTask.quota}
+                    type="text"
+                    inputMode="numeric"
+                    className="input !w-24 !py-2 text-sm"
+                    value={draft.quota}
+                    onChange={(e) => setDrafts((d) => ({ ...d, [task.id]: { ...draftFor(task), quota: e.target.value.replace(/[^0-9]/g, "") } }))}
+                    placeholder="Kuota"
                   />
                   <label className="flex cursor-pointer items-center gap-1.5 text-sm font-semibold">
                     <input
@@ -7349,6 +7398,7 @@ function AdminPage({ ctx }: { ctx: Ctx }) {
                           proofHint: task.proofHint,
                           active: draft.active,
                           popular: draft.popular,
+                          quota: Number(draft.quota) || 0,
                         }),
                       );
                     }}
@@ -7619,6 +7669,7 @@ function TaskModal({ ctx, task, onClose }: { ctx: Ctx; task: Task; onClose: () =
   const linked = activeLinkedAccount(ctx.state, task.platform);
   const latestLink = latestLinkedAccount(ctx.state, task.platform);
   const needsLink = task.platform !== "website" && !linked;
+  const quotaFull = task.quotaLeft !== null && task.quotaLeft <= 0;
   const [proof, setProof] = useState(linked ? `@${linked.username}` : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -7693,6 +7744,19 @@ function TaskModal({ ctx, task, onClose }: { ctx: Ctx; task: Task; onClose: () =
             <p className="font-display text-xl font-extrabold">±{task.estMinutes} menit</p>
           </div>
         </div>
+        {task.quotaLeft !== null && (
+          <p
+            className={`mt-3 rounded-xl px-4 py-3 text-center text-sm font-bold ${
+              quotaFull
+                ? "bg-rose-500/10 text-rose-600 dark:text-rose-400"
+                : "bg-[var(--soft)] text-[var(--accent)]"
+            }`}
+          >
+            {quotaFull
+              ? "Kuota tugas ini sudah penuh."
+              : `Sisa kuota: ${task.quotaLeft} pekerja${task.quota > 0 ? ` dari ${task.quota}` : ""}`}
+          </p>
+        )}
 
         <ol className="mt-5 flex flex-col gap-2.5 text-sm">
           {[
@@ -7758,9 +7822,15 @@ function TaskModal({ ctx, task, onClose }: { ctx: Ctx; task: Task; onClose: () =
               </button>
             </div>
           ) : !completion || completion.status === "rejected" ? (
-            <button type="button" onClick={start} disabled={busy} className="btn-primary w-full !py-3.5 text-base">
-              {busy ? "Memulai…" : completion?.status === "rejected" ? "Kerjakan Ulang Tugas" : "Mulai Tugas"}
-            </button>
+            quotaFull ? (
+              <p className="flex items-center justify-center gap-2 rounded-2xl bg-rose-500/10 px-4 py-3.5 text-sm font-bold text-rose-600 dark:text-rose-400">
+                <Users size={16} /> Kuota Penuh — tugas ini tidak bisa dimulai lagi
+              </p>
+            ) : (
+              <button type="button" onClick={start} disabled={busy} className="btn-primary w-full !py-3.5 text-base">
+                {busy ? "Memulai…" : completion?.status === "rejected" ? "Kerjakan Ulang Tugas" : "Mulai Tugas"}
+              </button>
+            )
           ) : completion.status === "in_progress" ? (
             <form onSubmit={submitProof}>
               {linked && (

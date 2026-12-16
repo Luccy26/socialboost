@@ -1028,6 +1028,8 @@ const taskOut = z.object({
   popular: z.number(),
   campaignId: z.number().nullable(),
   orderId: z.number().nullable(),
+  // Admin-set quota (0 = unlimited) and remaining slots (null = no quota).
+  quota: z.number(),
   quotaLeft: z.number().nullable(),
   createdAt: z.number(),
 });
@@ -1046,10 +1048,30 @@ function toTaskOut(t: typeof schema.tasks.$inferSelect, quotaLeft: number | null
     popular: t.popular,
     campaignId: t.campaignId,
     orderId: t.orderId,
+    quota: t.quota,
     quotaLeft,
     createdAt: t.createdAt,
   };
 }
+
+// Submissions consuming an admin-set quota slot: Pending ("submitted")
+// plus Approved. Rejected submissions free their slot; merely starting a
+// task (in_progress) does not consume one until proof is submitted.
+async function quotaUsed(db: Db, taskId: number): Promise<number> {
+  const rows = await db
+    .select()
+    .from(schema.completions)
+    .where(
+      and(
+        eq(schema.completions.taskId, taskId),
+        inArray(schema.completions.status, ["submitted", "approved"]),
+      ),
+    );
+  return rows.length;
+}
+
+const QUOTA_FULL_MESSAGE =
+  "Kuota tugas ini sudah penuh. Coba tugas lain, atau tunggu bila ada bukti yang ditolak admin.";
 
 // Support tickets (Dukungan): a logged-in user opens a ticket with a title,
 // category, and opening message, then converses with admin in the ticket
@@ -1526,16 +1548,26 @@ export const Actions = {
       const orderById = new Map(allOrders.map((o) => [o.id, o]));
       const allCompletionsForQuota = await db.select().from(schema.completions);
       const quotaLeftFor = (t: typeof schema.tasks.$inferSelect): number | null => {
-        const quantity = t.campaignId
-          ? campaignById.get(t.campaignId)?.quantity
-          : t.orderId
-            ? orderById.get(t.orderId)?.quantity
-            : undefined;
-        if (quantity === undefined) return null;
-        const reserved = allCompletionsForQuota.filter(
-          (c) => c.taskId === t.id && c.status !== "rejected",
+        if (t.campaignId || t.orderId) {
+          // Campaign/order tasks: quota is the ordered quantity and a
+          // started (in-progress) unit already reserves its slot.
+          const quantity = t.campaignId
+            ? campaignById.get(t.campaignId)?.quantity
+            : orderById.get(t.orderId as number)?.quantity;
+          if (quantity === undefined) return null;
+          const reserved = allCompletionsForQuota.filter(
+            (c) => c.taskId === t.id && c.status !== "rejected",
+          ).length;
+          return Math.max(0, quantity - reserved);
+        }
+        // Admin-set quota: only Pending ("submitted") + Approved
+        // submissions consume a slot; rejected ones free theirs again.
+        if (t.quota <= 0) return null;
+        const used = allCompletionsForQuota.filter(
+          (c) =>
+            c.taskId === t.id && (c.status === "submitted" || c.status === "approved"),
         ).length;
-        return Math.max(0, quantity - reserved);
+        return Math.max(0, t.quota - used);
       };
       // Worker-assignment progress per advertiser order.
       const orderProgressFor = (orderId: number): OrderProgress => {
@@ -2345,6 +2377,9 @@ export const Actions = {
               : "Tugas ini sudah kamu mulai. Kirim buktinya di Tugas Saya.",
         );
       }
+      if (task.quota > 0 && (await quotaUsed(db, task.id)) >= task.quota) {
+        return fail(QUOTA_FULL_MESSAGE);
+      }
       try {
         await db.insert(schema.completions).values({
           userId: user.id,
@@ -2433,6 +2468,16 @@ export const Actions = {
       // Conditional transition: a user can only move their own in-progress
       // task to "submitted" (Pending). "approved" is reachable solely through
       // adminReviewSubmission, so status can never be forged from here.
+      // When the task has an admin-set quota, the same statement also
+      // requires Pending+Approved submissions to still be below the quota:
+      // the count subquery is evaluated by the database atomically with
+      // the status flip, so racing submissions for the last slot cannot
+      // both pass on a stale read. Rejected submissions do not count, so
+      // a rejection frees a slot for the next worker.
+      const quotaGuard =
+        submitTask.quota > 0
+          ? sql`(select count(*) from completions where task_id = ${submitTask.id} and status in ('submitted', 'approved')) < ${submitTask.quota}`
+          : undefined;
       const transitioned = await db
         .update(schema.completions)
         .set({
@@ -2447,10 +2492,22 @@ export const Actions = {
             eq(schema.completions.id, completion.id),
             eq(schema.completions.userId, user.id),
             eq(schema.completions.status, "in_progress"),
+            quotaGuard,
           ),
         )
         .returning();
-      if (!transitioned[0]) return fail("Tugas ini sudah dikirim atau selesai.");
+      if (!transitioned[0]) {
+        // Still in progress = the quota guard stopped it, not a double submit.
+        const fresh = await db
+          .select()
+          .from(schema.completions)
+          .where(eq(schema.completions.id, completion.id))
+          .limit(1);
+        if (fresh[0]?.status === "in_progress" && submitTask.quota > 0) {
+          return fail(QUOTA_FULL_MESSAGE);
+        }
+        return fail("Tugas ini sudah dikirim atau selesai.");
+      }
       await notify(db, user.id, "Bukti terkirim", "Bukti tugas kamu sedang ditinjau admin.");
       await notifyAdmins(
         db,
@@ -2732,6 +2789,8 @@ export const Actions = {
       targetUrl: z.string().trim().max(500).default(""),
       proofHint: z.string().trim().max(120).default(""),
       popular: z.boolean().default(false),
+      // Max workers (Pending+Approved submissions); 0 = unlimited.
+      quota: z.number().int().min(0).max(1000000).default(0),
     }),
     response: resultOut,
     async handler(ctx, args) {
@@ -2753,6 +2812,7 @@ export const Actions = {
         proofHint: args.proofHint || "Username akun kamu",
         active: 1,
         popular: args.popular ? 1 : 0,
+        quota: args.quota,
         createdAt: Date.now(),
       });
       ctx.invalidateQueries();
@@ -2773,6 +2833,8 @@ export const Actions = {
       proofHint: z.string().trim().max(120),
       active: z.boolean(),
       popular: z.boolean(),
+      // Max workers (Pending+Approved submissions); 0 = unlimited.
+      quota: z.number().int().min(0).max(1000000).default(0),
     }),
     response: resultOut,
     async handler(ctx, args) {
@@ -2806,6 +2868,7 @@ export const Actions = {
           proofHint: args.proofHint || "Username akun kamu",
           active: args.active ? 1 : 0,
           popular: args.popular ? 1 : 0,
+          quota: args.quota,
         })
         .where(eq(schema.tasks.id, args.taskId));
       ctx.invalidateQueries();
