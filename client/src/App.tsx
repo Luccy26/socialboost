@@ -4109,7 +4109,7 @@ function CampaignsPage({ ctx }: { ctx: Ctx }) {
                     onChange={(e) => setQuantity(e.target.value.replace(/[^0-9]/g, ""))}
                   />
                   <div className="mt-2 flex flex-wrap gap-2">
-                    {[100, 500, 1000, 5000].map((n) => (
+                    {[50, 100, 500, 1000, 5000].map((n) => (
                       <button
                         key={n}
                         type="button"
